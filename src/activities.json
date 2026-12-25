@@ -1,0 +1,131 @@
+{
+  "Activities": [
+    {
+      "Name": "Backup.Running",
+      "Type": "Device.Backup.RunningConfig",
+      "Description": "Running-config backup with noise-filtered diff (Current + dated Archive).",
+      "Targets": {
+        "Devices": [
+          "*"
+        ]
+      },
+      "IncludeStartupConfig": true
+    },
+    {
+      "Name": "CLI.Health",
+      "Type": "Device.CLI.ReadOnlyCommands",
+      "Description": "Ordered read-only show commands, timestamped output per device.",
+      "Targets": {
+        "Groups": [
+          "Access-Switches",
+          "Core-Switches",
+          "Firewalls"
+        ]
+      },
+      "Commands": [
+        "show clock",
+        "show version",
+        "show inventory"
+      ],
+      "CommandsByVendor": {
+        "Cisco.NXOS": [
+          "show clock",
+          "show version",
+          "show module"
+        ],
+        "PaloAlto.PANOS": [
+          "show clock",
+          "show system info"
+        ]
+      },
+      "CommandTimeoutSeconds": 120
+    },
+    {
+      "Name": "CLI.DeviceAuthDiscovery",
+      "Type": "Device.CLI.ReadOnlyCommands",
+      "Description": "Read-only discovery of device-side AAA / view / role state backing the read-only guardrail (no username lines are collected, to avoid password hashes).",
+      "Targets": {
+        "Devices": [
+          "*"
+        ]
+      },
+      "Commands": [
+        "show running-config | include ^aaa",
+        "show running-config | include ^parser view",
+        "show running-config | include ^tacacs",
+        "show running-config | include ^radius",
+        "show privilege",
+        "show users",
+        "show parser view all"
+      ],
+      "CommandsByVendor": {
+        "Cisco.NXOS": [
+          "show role",
+          "show user-account",
+          "show running-config | include ^aaa",
+          "show running-config | include ^role",
+          "show running-config | include ^tacacs",
+          "show running-config | include ^radius",
+          "show users"
+        ],
+        "PaloAlto.PANOS": [
+          "show admins"
+        ]
+      }
+    },
+    {
+      "Name": "Report.ArpInterfaces",
+      "Type": "Device.Report",
+      "Description": "ARP and interfaces.",
+      "Targets": {
+        "Devices": [
+          "*"
+        ]
+      },
+      "Items": [
+        "Arp",
+        "Interfaces"
+      ]
+    },
+    {
+      "Name": "Report.Mac",
+      "Type": "Device.Report",
+      "Description": "MAC address table only (show mac address-table), saved as its own file per device.",
+      "Targets": {
+        "Devices": [
+          "*"
+        ]
+      },
+      "Items": [
+        "Mac"
+      ]
+    },
+    {
+      "Name": "Report.Version",
+      "Type": "Device.Report",
+      "Description": "Version and serials.",
+      "Targets": {
+        "Devices": [
+          "*"
+        ]
+      },
+      "Items": [
+        "Version",
+        "Inventory"
+      ]
+    },
+    {
+      "Name": "Report.Neighbors",
+      "Type": "Device.Report",
+      "Description": "CDP neighbours.",
+      "Targets": {
+        "Devices": [
+          "*"
+        ]
+      },
+      "Items": [
+        "Neighbors"
+      ]
+    }
+  ]
+}

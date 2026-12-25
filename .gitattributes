@@ -1,0 +1,9 @@
+# The PowerShell files keep Windows line endings in every checkout, so that the hashes in src/SHA256SUMS.txt match everywhere.
+# Everything else that is text keeps Unix line endings.
+*.ps1  text eol=crlf
+*.psm1 text eol=crlf
+*.md   text eol=lf
+*.json text eol=lf
+*.yml  text eol=lf
+*.py   text eol=lf
+*.txt  text eol=lf

@@ -1,0 +1,75 @@
+
+
+Using 2090 out of 524288 bytes
+!
+
+! NVRAM config last updated at 18:40:11 UTC Tue Dec 22 2026 by labadmin
+!
+version 15.2
+service password-encryption
+!
+hostname TEST-WEAK-SW
+!
+enable secret 5 $1$FAKE$notarealhashnotarealha
+enable password FAKE-ENABLE-PLAIN
+!
+username admin privilege 15 password 0 FAKE-USER-PLAIN
+username oper secret 9 $9$FAKEFAKEFAKEFA$notarealhashnotarealhashnotarealhashnotarea
+username old password 7 0822455D0A16FAKE
+username ghost nopassword
+!
+no aaa new-model
+!
+key chain OSPF-KEYS
+ key 1
+  key-string 7 094F471A1A0AFAKE
+ key 2
+  key-string FAKE-KEYSTRING-PLAIN
+!
+interface Vlan10
+ description uplink password rotation due
+ ip address 192.0.2.2 255.255.255.0
+ ip ospf message-digest-key 1 md5 7 02050D480809FAKE
+ standby 10 ip 192.0.2.1
+ standby 10 authentication FAKEHSRP
+ standby 11 authentication md5 key-string 7 1511021F0725FAKE
+ standby 12 authentication md5 key-chain OSPF-KEYS
+!
+router bgp 65010
+ neighbor 192.0.2.1 remote-as 65020
+ neighbor 192.0.2.1 password 7 13061E010803FAKE
+ neighbor 192.0.2.1 send-community both
+!
+ip http secure-server
+!
+ip community-list standard CL1 permit 65010:100
+!
+route-map RM1 permit 10
+ set community 65010:200
+!
+snmp-server community FAKE-RO-COMM RO
+snmp-server community FAKE-RW-COMM RO 10
+snmp-server community RW RO 10
+snmp-server host 192.0.2.50 version 2c FAKE-TRAP-COMM
+snmp-server host 192.0.2.51 traps version 3 priv snmpuser
+!
+tacacs-server host 192.0.2.60 key 7 110A1016141DFAKE
+tacacs server TAC1
+ address ipv4 192.0.2.61
+ key FAKE-TACACS-PLAIN
+radius server RAD1
+ address ipv4 192.0.2.62 auth-port 1812 acct-port 1813
+ key 6 FAKEAESFAKEAESFAKEAES
+!
+ntp authentication-key 5 md5 0A1B2C3D4EFAKE 7
+!
+line con 0
+ exec-timeout 0 0
+line vty 0 4
+ password 7 121A0C041104FAKE
+ transport input telnet ssh
+line vty 5 15
+ access-class 10 in
+ password FAKE-LINE-PLAIN
+!
+end

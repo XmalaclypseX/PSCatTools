@@ -1,0 +1,65 @@
+{
+  "SchemaVersion": 1,
+  "SecretVaultName": "<SECRET_VAULT_NAME>",
+  "Paths": {
+    "BackupRoot": "<BACKUP_ROOT_PATH>",
+    "OutputRoot": "<OUTPUT_ROOT_PATH>",
+    "LogRoot": "<LOG_ROOT_PATH>"
+  },
+  "Retention": {
+    "ArchiveKeepCount": 30,
+    "ArchiveKeepDays": 365
+  },
+  "Throttle": {
+    "MaxParallelThreads": 5,
+    "ConnectTimeoutSeconds": 20,
+    "LoginTimeoutSeconds": 30,
+    "CommandTimeoutSeconds": 120,
+    "DeviceTimeoutSeconds": 600
+  },
+  "Ssh": {
+    "Columns": 512,
+    "Rows": 200,
+    "KeepAliveSeconds": 15,
+    "ShellBufferSize": 65536
+  },
+  "Security": {
+    "AllowEnableForReadOnlyBackup": false,
+    "AuthFailureLimit": 2,
+    "AdditionalBlockedCommandPatterns": [],
+    "ConfigModePromptPattern": "\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#"
+  },
+  "Diff": {
+    "ContextLines": 3,
+    "MaxEditDistance": 1000
+  },
+  "Report": {
+    "MaxDiffLinesInHtml": 400,
+    "RedactSecretsInReport": true,
+    "StaleBackupDays": 2
+  },
+  "Alerting": {
+    "Trigger": "OnChangeOrError",
+    "Smtp": {
+      "Enabled": false,
+      "Host": "<SMTP_HOST>",
+      "Port": 587,
+      "SecureSocketOptions": "StartTls",
+      "CredentialSecretName": "<SMTP_CREDENTIAL_SECRET_NAME>",
+      "From": "<ALERT_FROM_ADDRESS>",
+      "To": [
+        "<ALERT_TO_ADDRESS>"
+      ],
+      "SubjectPrefix": "[PSCatTools]",
+      "MailKitLibraryPath": "<MAILKIT_LIB_DIR>",
+      "AttachHtmlReport": true,
+      "TimeoutSeconds": 30
+    },
+    "Webhook": {
+      "Enabled": false,
+      "UrlSecretName": "<WEBHOOK_URL_SECRET_NAME>",
+      "TimeoutSeconds": 20
+    }
+  },
+  "Profiles": {}
+}

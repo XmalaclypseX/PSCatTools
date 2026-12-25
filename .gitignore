@@ -1,0 +1,20 @@
+# What the tool and the simulated switch write next to themselves. None of it belongs in a commit.
+*.log
+*.pre-setup-*
+*.pre-manage-*
+*.tmp-*
+*.zip
+*.csv
+*.key
+*.cmdlog
+acl-before-*.sddl.txt
+status*.json
+__pycache__/
+venv/
+tests/fake-switch/keys/
+tests/fake-switch/logs/
+tests/fake-switch/state/
+# Never commit saved switch configurations, reports or the tool's own logs
+Backups/
+Output/
+Logs/

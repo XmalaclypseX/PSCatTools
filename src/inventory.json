@@ -1,0 +1,17 @@
+{
+  "Groups": [
+    {
+      "Name": "Access-Switches",
+      "Devices": []
+    },
+    {
+      "Name": "Core-Switches",
+      "Devices": []
+    },
+    {
+      "Name": "Firewalls",
+      "Devices": []
+    }
+  ],
+  "Devices": []
+}

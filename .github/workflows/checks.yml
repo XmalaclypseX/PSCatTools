@@ -1,0 +1,45 @@
+# PSCatTools checks: parse, PSScriptAnalyzer, src/SHA256SUMS.txt and the Pester unit tests, on every push and pull request.
+# It only reads the repository: no secret is used, nothing is published, and no switch is contacted.
+name: PSCatTools checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Checks on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: .
+    steps:
+      - name: Check out repository
+        # pinned to the commit of release v7.0.1, so that a moved tag cannot change what runs here
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: PowerShell version (the tool needs 7.6 or later)
+        run: |
+          $PSVersionTable.PSVersion.ToString()
+          if ($PSVersionTable.PSVersion -lt [version]'7.6') { throw 'This runner has no PowerShell 7.6 or later.' }
+
+      - name: Install the two modules the checks use (versions the tests were written against)
+        run: |
+          Install-PSResource -Name PSScriptAnalyzer -Version 1.25.0 -Repository PSGallery -TrustRepository -Scope CurrentUser
+          Install-PSResource -Name Pester -Version 6.3.0 -Repository PSGallery -TrustRepository -Scope CurrentUser
+          Get-Module -ListAvailable -Name PSScriptAnalyzer, Pester | Sort-Object Name, Version | ForEach-Object { '{0} {1}' -f $_.Name, $_.Version }
+
+      - name: Parse, lint, SHA256SUMS and unit tests
+        run: ./tests/Invoke-PSCatToolsChecks.ps1

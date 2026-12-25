@@ -1,0 +1,6 @@
+[
+  { "name": "sw1", "bind": "127.0.1.11", "port": 2211, "hostname": "TEST-IOS-1", "platform": "ios" },
+  { "name": "sw2", "bind": "127.0.1.12", "port": 2212, "hostname": "TEST-IOSXE-1", "platform": "iosxe" },
+  { "name": "sw3", "bind": "127.0.1.13", "port": 2213, "hostname": "TEST-NXOS-1", "platform": "nxos" },
+  { "name": "fw1", "bind": "127.0.1.14", "port": 2214, "hostname": "TEST-PANOS-1", "platform": "panos" }
+]
