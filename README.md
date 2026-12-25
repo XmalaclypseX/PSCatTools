@@ -5,7 +5,7 @@
 
 Read-only configuration backups for Cisco IOS, IOS-XE and NX-OS switches and Palo Alto Networks (PAN-OS) firewalls, in PowerShell.
 
-> **Status: early release.** The tool was developed and tested on Linux against simulated devices. On Windows (PowerShell 7.7) its author ran the setup, the menu and backups of three Cisco switches that use the `Cisco.IOS` profile, and one backup of a standalone PAN-OS firewall. **Not tried on real hardware: IOS-XE, NX-OS, Panorama-managed firewalls, HA pairs, and the report jobs on a firewall.** The [changelog](CHANGELOG.md) says exactly what was checked and what was not. Try it on a non-critical device first.
+> **Status: early release.** The tool was developed and tested on Linux against simulated devices. On Windows (PowerShell 7.7) its author ran this release: the setup, the menu, and backups and every sample job on three Cisco switches that use the `Cisco.IOS` profile and one standalone PAN-OS firewall. **Not tried on real hardware: IOS-XE, NX-OS, Panorama-managed firewalls and HA pairs.** The [changelog](CHANGELOG.md) says exactly what was checked and what was not. Try it on a non-critical device first.
 
 Not affiliated with or endorsed by Cisco, or by the makers of any other configuration backup product.
 
