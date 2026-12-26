@@ -620,6 +620,10 @@ Describe 'scheduled task: the program it starts' {
 Describe 'the checks script compares the list of sums in both directions' {
     It 'fails on a script that is listed and no longer there' {
         $text = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Invoke-PSCatToolsChecks.ps1'))
-        $text | Should -Match 'if \(\$present -notcontains \$name\) \{ \$sumProblems\.Add\("\$name is listed but the file is missing"\) \}'
+        $text | Should -Match 'if \(-not \$expected\.Contains\(\$name\)\) \{ \$sumProblems\.Add\("\$name is listed but the file is missing"\) \}'
+    }
+    It 'expects the platform files on the list as well, under platforms/' {
+        $text = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'Invoke-PSCatToolsChecks.ps1'))
+        $text | Should -Match "foreach \(\`$file in \`$platformFiles\) \{ \`$expected\['platforms/' \+ \`$file\.Name\] = \`$file\.FullName \}"
     }
 }

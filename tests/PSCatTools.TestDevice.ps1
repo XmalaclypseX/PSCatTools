@@ -35,6 +35,7 @@ $script:LogTextPath = $null
 $script:LogJsonlPath = $null
 
 $script:TestSourceRoot = (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
+Initialize-PlatformTable -ToolRoot $script:TestSourceRoot
 $script:TestAnswers = ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'data/sim/answers.json') -Raw) -AsHashtable
 $script:TestNextStream = $null
 $script:TestPlatforms = [ordered]@{

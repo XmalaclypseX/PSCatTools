@@ -1,0 +1,120 @@
+{
+  "_about": "This platform comes with PSCatTools and is replaced with every update of the tool. To change one value for your devices, use Profiles in settings.json or ProfileOverrides in inventory.json. A platform of your own goes into the folder platforms.local beside settings.json, under a name of its own.",
+  "SchemaVersion": 1,
+  "Name": "Cisco.IOS",
+  "DisplayName": "Cisco IOS switch",
+  "Hint": "IOS 15.x",
+  "Defaults": {
+    "CredentialSecretName": "Cisco-IOS-Cred"
+  },
+  "Session": {
+    "PromptPattern": "(?<host>[\\w.\\-]+)(?:\\([^\\)\\r\\n]*\\))?[>#]",
+    "PagingCommand": "terminal length 0",
+    "ExitCommand": "exit",
+    "SamplePrompts": [
+      "SW-ACCESS-01#",
+      "SW-ACCESS-01>",
+      "core.site-1#"
+    ],
+    "SampleConfigPrompts": [
+      "SW-ACCESS-01(config)#",
+      "SW-ACCESS-01(config-if)#",
+      "SW-ACCESS-01(cfg-crypto-trustpoint)#"
+    ],
+    "UserExecPromptEnd": ">",
+    "SupportsEnable": true
+  },
+  "Backup": {
+    "RunningConfig": "show running-config",
+    "StartupConfig": "show startup-config",
+    "Complete": {
+      "Type": "LastLine",
+      "Value": "end"
+    },
+    "RequiredLines": [
+      "^hostname\\s"
+    ],
+    "IgnoreInDiff": [
+      "^!\\s*Last configuration change at",
+      "^!\\s*NVRAM config last updated",
+      "^ntp clock-period",
+      "^Current configuration\\s*:\\s*\\d+\\s*bytes",
+      "^Building configuration\\.\\.\\.",
+      "^Using\\s+\\d+\\s+out of\\s+\\d+\\s+bytes"
+    ]
+  },
+  "Reports": {
+    "Version": [
+      {
+        "Command": "show version"
+      }
+    ],
+    "Inventory": [
+      {
+        "Command": "show inventory"
+      }
+    ],
+    "Arp": [
+      {
+        "Command": "show ip arp"
+      }
+    ],
+    "Mac": [
+      {
+        "Command": "show mac address-table"
+      }
+    ],
+    "Interfaces": [
+      {
+        "Command": "show ip interface brief"
+      },
+      {
+        "Command": "show interfaces status"
+      }
+    ],
+    "Neighbors": [
+      {
+        "Command": "show cdp neighbors detail"
+      }
+    ]
+  },
+  "CommandSets": {
+    "Health": [
+      "show clock",
+      "show version",
+      "show inventory"
+    ],
+    "AuthDiscovery": [
+      "show running-config | include ^aaa",
+      "show running-config | include ^parser view",
+      "show running-config | include ^tacacs",
+      "show running-config | include ^radius",
+      "show privilege",
+      "show parser view all"
+    ]
+  },
+  "ExtraReadOnlyCommands": [],
+  "AllowAnyShow": true,
+  "Errors": [
+    "%\\s*Invalid input",
+    "%\\s*Ambiguous command",
+    "%\\s*Incomplete command",
+    "%\\s*Authorization failed",
+    "Command authorization failed",
+    "%\\s*Unknown command",
+    "%\\s*Access denied",
+    "startup-config is not present"
+  ],
+  "Hints": {
+    "RejectedCommand": "The device rejected a command. Check syntax for this OS/version (e.g. show mac address-table vs show mac-address-table; use ProfileOverrides) and the account authorization: the login needs privilege level 15 (admin rights) on the switch, or the switch answers \"Invalid input\" to show running-config.",
+    "RejectedNotes": [
+      {
+        "Pattern": "%\\s*Invalid input",
+        "Text": "Likely cause: the login does not have privilege level 15 (admin rights) on this switch."
+      }
+    ]
+  },
+  "ReportSummary": "Cisco",
+  "Audit": "Cisco",
+  "Secrets": []
+}

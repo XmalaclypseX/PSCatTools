@@ -325,3 +325,70 @@ Describe 'values the loader shares with the tool' {
         $ToolText.Contains("ConfigModePromptPattern          = '$pattern'") | Should -BeTrue
     }
 }
+
+Describe 'the platform files that come with the tool' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'PSCatTools.TestDevice.ps1')
+        $script:SourceRoot = (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
+        function Copy-ToolFolder {
+            # A copy of the tool folder in the test drive, to change files in.
+            $target = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            Copy-Item -LiteralPath $SourceRoot -Destination $target -Recurse
+            return $target
+        }
+    }
+    It 'has one valid file for each of the four platforms, and nothing else' {
+        $all = @(Get-PSCatToolsPlatform -ToolRoot $SourceRoot)
+        @($all | ForEach-Object { '{0}|{1}|{2}' -f $_.Name, $_.State, $_.Usable }) | Should -Be @('Cisco.IOS|Shipped|True', 'Cisco.IOSXE|Shipped|True', 'Cisco.NXOS|Shipped|True', 'PaloAlto.PANOS|Shipped|True')
+        foreach ($record in $all) { $record.Problems | Should -BeNullOrEmpty; $record.Notes | Should -BeNullOrEmpty }
+    }
+    It 'lets every shipped platform send any show command, as before, and only the two Cisco IOS families use enable' {
+        $all = @(Get-PSCatToolsPlatform -ToolRoot $SourceRoot)
+        foreach ($record in $all) { $record.Definition['AllowAnyShow'] | Should -BeTrue -Because $record.Name; @($record.Definition['ExtraReadOnlyCommands']).Count | Should -Be 0 }
+        @($all | Where-Object { $_.Definition['Session']['SupportsEnable'] } | ForEach-Object { $_.Name }) | Should -Be @('Cisco.IOS', 'Cisco.IOSXE')
+    }
+    It 'lists every platform file in SHA256SUMS.txt, so the integrity check covers them' {
+        @(Test-ToolIntegrity -Directory $SourceRoot).Count | Should -Be 0
+        $sums = [System.IO.File]::ReadAllText((Join-Path $SourceRoot 'SHA256SUMS.txt'))
+        foreach ($name in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS') { $sums | Should -Match ("(?m)^[0-9A-F]{64}  platforms/" + [regex]::Escape($name) + "\.json$") }
+    }
+    It 'reports a platform file that was changed or removed after the sums were made' {
+        $copy = Copy-ToolFolder
+        [System.IO.File]::AppendAllText((Join-Path $copy 'platforms/Cisco.NXOS.json'), ' ')
+        [System.IO.File]::Delete((Join-Path $copy 'platforms/PaloAlto.PANOS.json'))
+        $problems = @(Test-ToolIntegrity -Directory $copy)
+        ($problems -join "`n") | Should -Match 'platforms/Cisco\.NXOS\.json does not match SHA256SUMS\.txt'
+        ($problems -join "`n") | Should -Match 'platforms/PaloAlto\.PANOS\.json is listed in SHA256SUMS\.txt but is missing'
+        $problems.Count | Should -Be 2
+    }
+    It 'does not take a file as shipped that someone put into the tool''s platforms folder, and still loads the others' {
+        $copy = Copy-ToolFolder
+        $stray = [System.IO.File]::ReadAllText((Join-Path $copy 'platforms/Cisco.IOS.json')).Replace('"Name": "Cisco.IOS"', '"Name": "My.Switch"')
+        [System.IO.File]::WriteAllText((Join-Path $copy 'platforms/My.Switch.json'), $stray)
+        $record = @(Get-PSCatToolsPlatform -ToolRoot $copy | Where-Object Name -eq 'My.Switch')[0]
+        $record.Stray | Should -BeTrue
+        $record.Usable | Should -BeFalse
+        ($record.Problems -join ' ') | Should -Match 'did not come with the tool'
+        $script:ParentLog.Clear()
+        Initialize-PlatformTable -ToolRoot $copy 6>$null
+        @($script:PlatformTable.Keys | Sort-Object) | Should -Be @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')
+        @($script:ParentLog | Where-Object { $_.event -eq 'PlatformFileNotUsed' }).Count | Should -Be 1
+        Initialize-PlatformTable -ToolRoot $SourceRoot
+    }
+    It 'stops with a clear message when a platform file that came with the tool is broken or the folder is missing' {
+        $copy = Copy-ToolFolder
+        [System.IO.File]::WriteAllText((Join-Path $copy 'platforms/Cisco.IOS.json'), '{ "SchemaVersion": 1 ')
+        { Initialize-PlatformTable -ToolRoot $copy } | Should -Throw -ExpectedMessage '*A platform file that comes with the tool cannot be used*Cisco.IOS.json*not valid JSON*'
+        [System.IO.Directory]::Delete((Join-Path $copy 'platforms'), $true)
+        { Initialize-PlatformTable -ToolRoot $copy } | Should -Throw -ExpectedMessage '*No platform file was found*'
+        Initialize-PlatformTable -ToolRoot $SourceRoot
+    }
+    It 'gives each platform the base profile under the names Profiles and ProfileOverrides have always used' {
+        $base = Get-BuiltInProfiles
+        @($base.Keys | Sort-Object) | Should -Be @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')
+        @($base['Cisco.IOS'].Keys | Sort-Object) | Should -Be @('CommandErrorPatterns', 'DiffIgnorePatterns', 'DisablePagingCommand', 'EnableCommand', 'ExitCommand', 'ReportCommands', 'RunningConfigCommand', 'StartupConfigCommand', 'SupportsEnable')
+        $base['PaloAlto.PANOS'].StartupConfigCommand | Should -Be ''
+        $base['PaloAlto.PANOS'].DisablePagingCommand | Should -Be 'set cli pager off'
+        $base['Cisco.NXOS'].ReportCommands['Neighbors'] | Should -Be @('show cdp neighbors detail', 'show lldp neighbors detail')
+    }
+}

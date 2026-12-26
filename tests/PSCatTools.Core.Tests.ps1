@@ -14,6 +14,10 @@ BeforeAll {
     # The tool runs under strict mode, so the tests do too.
     Set-StrictMode -Version Latest
 
+    # What the tool knows about each platform comes from the files in src/platforms, through the shared module.
+    Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
+    Initialize-PlatformTable -ToolRoot (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
+
     # Script-scope values the loaded functions read.
     $script:SafeNameRegex = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'
     $script:ReservedNameRegex = '^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)'

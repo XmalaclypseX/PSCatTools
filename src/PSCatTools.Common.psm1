@@ -1551,7 +1551,8 @@ function Get-PSCatToolsPlatform {
           Changed       your file, changed since it was approved: the approval has ended
           Invalid       the form of the file is not right (Problems says why)
         Usable is true for Shipped and Approved. A name can be used once: your file cannot take the name of a platform that
-        comes with the tool, and two of your files cannot have names that differ only by case.
+        comes with the tool, and two of your files cannot have names that differ only by case. A file in the tool's own
+        platforms folder that SHA256SUMS.txt does not list did not come with the tool: it is Invalid, with Stray set.
     .PARAMETER Approval
         Platform name and approved SHA-256 hash. Left out, ApprovedPlatforms is read from <ConfigPath>\settings.json.
     #>
@@ -1567,9 +1568,32 @@ function Get-PSCatToolsPlatform {
     if (($null -eq $approved) -and (-not [string]::IsNullOrWhiteSpace($ConfigPath))) { $approved = (Get-PSCatToolsPlatformApproval -SettingsPath ([System.IO.Path]::Combine($ConfigPath, 'settings.json'))).Approved }
     $records = [System.Collections.Generic.List[object]]::new()
     $shippedNames = @{}
+    # Which files came with the tool: SHA256SUMS.txt lists them as 'platforms/<name>.json'. A file in that folder that the
+    # list does not name was put there by hand; it is not used, so that a file of your own always goes through an approval.
+    # Without SHA256SUMS.txt this cannot be told (the integrity check of the tool says that the list is missing).
+    $listed = $null
+    $sumsPath = [System.IO.Path]::Combine($ToolRoot, 'SHA256SUMS.txt')
+    if ([System.IO.File]::Exists($sumsPath)) {
+        $listed = @{}
+        try {
+            foreach ($line in [System.IO.File]::ReadAllLines($sumsPath)) {
+                $entry = [regex]::Match($line, '^\s*[0-9A-Fa-f]{64}\s+\*?platforms/(\S+\.json)\s*\z')
+                if ($entry.Success) { $listed[$entry.Groups[1].Value.ToLowerInvariant()] = $true }
+            }
+        }
+        catch { $listed = $null }
+    }
     if ([System.IO.Directory]::Exists([string]$folders.Shipped)) {
         foreach ($file in @(Get-ChildItem -LiteralPath ([string]$folders.Shipped) -File -Filter '*.json' | Sort-Object -Property Name)) {
             $record = Read-PSCatToolsPlatformFile -Path $file.FullName -Source 'Shipped'
+            $record | Add-Member -NotePropertyName 'Stray' -NotePropertyValue $false
+            if (($null -ne $listed) -and (-not $listed.ContainsKey(([string]$record.FileName).ToLowerInvariant()))) {
+                $record.Stray = $true
+                $record.Valid = $false; $record.Definition = $null
+                $record.Problems = [string[]](@("it is in the folder for the platforms that come with the tool, but SHA256SUMS.txt does not list it, so it did not come with the tool. Move a platform of your own to the folder platforms.local beside settings.json and approve it in the menu.") + @($record.Problems))
+                $records.Add($record)
+                continue
+            }
             if ($shippedNames.ContainsKey(([string]$record.Name).ToLowerInvariant())) {
                 $record.Valid = $false; $record.Definition = $null
                 $record.Problems = [string[]](@($record.Problems) + @("another file in the same folder has a name that differs only by case ('$($shippedNames[([string]$record.Name).ToLowerInvariant()])')."))
@@ -1583,6 +1607,7 @@ function Get-PSCatToolsPlatform {
     if ((([string]$folders.Local).Length -gt 0) -and [System.IO.Directory]::Exists([string]$folders.Local)) {
         foreach ($file in @(Get-ChildItem -LiteralPath ([string]$folders.Local) -File -Filter '*.json' | Sort-Object -Property Name)) {
             $record = Read-PSCatToolsPlatformFile -Path $file.FullName -Source 'Local'
+            $record | Add-Member -NotePropertyName 'Stray' -NotePropertyValue $false
             $lower = ([string]$record.Name).ToLowerInvariant()
             $extra = [System.Collections.Generic.List[string]]::new()
             if ($shippedNames.ContainsKey($lower)) { $extra.Add("the name '$([string]$record.Name)' belongs to a platform that comes with the tool. A file of your own cannot replace it: give your platform a name of its own.") }

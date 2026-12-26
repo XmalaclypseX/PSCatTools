@@ -8,7 +8,8 @@
     Nothing is installed, created or changed outside Pester's own temporary test folder, and no switch is contacted.
       1. Parse    every *.ps1 and *.psm1 in the src folder (and the tests) with the PowerShell parser.
       2. Lint     PSScriptAnalyzer with the default rules. An Error-severity finding fails the check; warnings are counted.
-      3. Sums     every script and module in the src folder must be listed in src/SHA256SUMS.txt with a matching hash.
+      3. Sums     every script and module in the src folder, and every platform file in src/platforms, must be listed in
+                  src/SHA256SUMS.txt with a matching hash.
       4. Tests    the Pester tests in this folder. On Windows the tests tagged LinuxPaths are left out: they were written
                   with Linux-style paths and have been run on Linux only.
     It needs the modules PSScriptAnalyzer and Pester (5.5 or later); a missing module fails that step with a message.
@@ -38,6 +39,9 @@ $root = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($PSScriptRoot, '
 $failed = 0
 $toolFiles = @(Get-ChildItem -LiteralPath $root -File | Where-Object { $_.Extension -in @('.ps1', '.psm1') } | Sort-Object -Property Name)
 $testFiles = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter '*.ps1' | Sort-Object -Property Name)
+$platformFolder = [System.IO.Path]::Combine($root, 'platforms')
+$platformFiles = @()
+if ([System.IO.Directory]::Exists($platformFolder)) { $platformFiles = @(Get-ChildItem -LiteralPath $platformFolder -File -Filter '*.json' | Sort-Object -Property Name) }
 Write-Host "PSCatTools checks in $root (PowerShell $($PSVersionTable.PSVersion), $([System.Runtime.InteropServices.RuntimeInformation]::OSDescription))"
 if ($toolFiles.Count -eq 0) { Write-Host "FAIL  no script found in $root"; exit 1 }
 
@@ -84,24 +88,27 @@ else {
         $match = [regex]::Match($line, '^\s*([0-9A-Fa-f]{64})\s+\*?(\S+)\s*$')
         if ($match.Success) { $listed[$match.Groups[2].Value] = $match.Groups[1].Value }
     }
-    foreach ($file in $toolFiles) {
-        if (-not $listed.ContainsKey($file.Name)) { $sumProblems.Add("$($file.Name) is not listed"); continue }
-        if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ine [string]$listed[$file.Name]) { $sumProblems.Add("$($file.Name) does not match") }
+    # a script is listed by its name, a platform file as platforms/<name>.json
+    $expected = [ordered]@{}
+    foreach ($file in $toolFiles) { $expected[$file.Name] = $file.FullName }
+    foreach ($file in $platformFiles) { $expected['platforms/' + $file.Name] = $file.FullName }
+    foreach ($name in @($expected.Keys)) {
+        if (-not $listed.ContainsKey($name)) { $sumProblems.Add("$name is not listed"); continue }
+        if ((Get-FileHash -LiteralPath ([string]$expected[$name]) -Algorithm SHA256).Hash -ine [string]$listed[$name]) { $sumProblems.Add("$name does not match") }
     }
-    # the other direction: a script that the list names and that is no longer there
-    $present = @($toolFiles | ForEach-Object { $_.Name })
+    # the other direction: a file that the list names and that is no longer there
     foreach ($name in @($listed.Keys | Sort-Object)) {
-        if ($present -notcontains $name) { $sumProblems.Add("$name is listed but the file is missing") }
+        if (-not $expected.Contains($name)) { $sumProblems.Add("$name is listed but the file is missing") }
     }
 }
 if ($sumProblems.Count -gt 0) {
     $failed++
     Write-Host "FAIL  sums: $($sumProblems -join '; ')"
-    Write-Host '      A script was changed after SHA256SUMS.txt was made. If the change is intended, make the file again in the tool folder (this'
-    Write-Host '      overwrites SHA256SUMS.txt) and commit it:'
-    Write-Host "      Get-ChildItem -File | Where-Object Extension -in '.ps1','.psm1' | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath `$_.FullName -Algorithm SHA256).Hash, `$_.Name } | Set-Content -LiteralPath SHA256SUMS.txt -Encoding utf8NoBOM"
+    Write-Host '      A script or a platform file was changed after SHA256SUMS.txt was made. If the change is intended, make the file again in the'
+    Write-Host '      tool folder (this overwrites SHA256SUMS.txt) and commit it:'
+    Write-Host "      @(Get-ChildItem -File | Where-Object Extension -in '.ps1','.psm1' | Sort-Object Name | ForEach-Object { '{0}  {1}' -f (Get-FileHash -LiteralPath `$_.FullName -Algorithm SHA256).Hash, `$_.Name }) + @(Get-ChildItem -LiteralPath platforms -File -Filter '*.json' | Sort-Object Name | ForEach-Object { '{0}  platforms/{1}' -f (Get-FileHash -LiteralPath `$_.FullName -Algorithm SHA256).Hash, `$_.Name }) | Set-Content -LiteralPath SHA256SUMS.txt -Encoding utf8NoBOM"
 }
-else { Write-Host "PASS  sums: $($toolFiles.Count) file(s) match SHA256SUMS.txt" }
+else { Write-Host "PASS  sums: $($toolFiles.Count + $platformFiles.Count) file(s) match SHA256SUMS.txt" }
 
 # 4. Tests
 if ($SkipTests) { Write-Host 'SKIP  tests (-SkipTests)' }

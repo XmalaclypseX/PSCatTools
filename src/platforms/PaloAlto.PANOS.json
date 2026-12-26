@@ -1,0 +1,87 @@
+{
+  "_about": "This platform comes with PSCatTools and is replaced with every update of the tool. To change one value for your devices, use Profiles in settings.json or ProfileOverrides in inventory.json. A platform of your own goes into the folder platforms.local beside settings.json, under a name of its own. Operational mode only: the tool never types configure. There is no startup configuration, so a backup saves the running configuration alone.",
+  "SchemaVersion": 1,
+  "Name": "PaloAlto.PANOS",
+  "DisplayName": "Palo Alto Networks firewall (PAN-OS)",
+  "Hint": "Palo Alto Networks firewall (PAN-OS)",
+  "Defaults": {
+    "CredentialSecretName": "PanOS-Cred",
+    "Group": "Firewalls"
+  },
+  "Session": {
+    "_why": "The prompt is user@host>. A prompt that ends in # is configuration mode on PAN-OS ('admin@fw#', 'admin@fw(active)#'), so it sets off the alarm.",
+    "PromptPattern": "(?:[\\w.\\-\\\\@]+@)?(?<host>[\\w.\\-]+)(?:\\([^\\)\\r\\n]*\\))?[>#]",
+    "ConfigModePromptPattern": "(?:^|\\n)[\\w.\\-\\\\@]+@[\\w.\\-]+(?:\\([^\\)\\r\\n]*\\))?#",
+    "PagingCommand": "set cli pager off",
+    "ExitCommand": "exit",
+    "SamplePrompts": [
+      "admin@PA-440>",
+      "admin@PA-440(active)>",
+      "ops\\admin@fw1> "
+    ],
+    "SampleConfigPrompts": [
+      "admin@PA-440#",
+      "admin@PA-440(active)#"
+    ]
+  },
+  "Backup": {
+    "RunningConfig": "show config running",
+    "Complete": {
+      "Type": "BraceBlock",
+      "Value": "config {"
+    },
+    "RequiredLines": [],
+    "IgnoreInDiff": []
+  },
+  "Reports": {
+    "_why": "No Inventory item: 'show system info' holds the model and the serial number too, and Version already runs it.",
+    "Version": [
+      {
+        "Command": "show system info"
+      }
+    ],
+    "Arp": [
+      {
+        "Command": "show arp all"
+      }
+    ],
+    "Mac": [
+      {
+        "Command": "show mac all"
+      }
+    ],
+    "Interfaces": [
+      {
+        "Command": "show interface all"
+      }
+    ],
+    "Neighbors": [
+      {
+        "Command": "show lldp neighbors all"
+      }
+    ]
+  },
+  "CommandSets": {
+    "Health": [
+      "show clock",
+      "show system info"
+    ],
+    "AuthDiscovery": [
+      "show admins"
+    ]
+  },
+  "ExtraReadOnlyCommands": [],
+  "AllowAnyShow": true,
+  "Errors": [
+    "^\\s*Invalid syntax",
+    "^\\s*Unknown command",
+    "^\\s*Server error",
+    "Command authorization failed"
+  ],
+  "Hints": {
+    "RejectedCommand": "The firewall rejected a command. Check that the command exists in this PAN-OS version (change it per device with ProfileOverrides) and that the role of the account may run it."
+  },
+  "ReportSummary": "None",
+  "Audit": "PanosFile",
+  "Secrets": []
+}

@@ -1,0 +1,113 @@
+{
+  "_about": "This platform comes with PSCatTools and is replaced with every update of the tool. To change one value for your devices, use Profiles in settings.json or ProfileOverrides in inventory.json. A platform of your own goes into the folder platforms.local beside settings.json, under a name of its own.",
+  "SchemaVersion": 1,
+  "Name": "Cisco.NXOS",
+  "DisplayName": "Cisco Nexus switch (NX-OS)",
+  "Hint": "Nexus",
+  "Defaults": {
+    "CredentialSecretName": "Cisco-IOS-Cred"
+  },
+  "Session": {
+    "PromptPattern": "(?<host>[\\w.\\-]+)(?:\\([^\\)\\r\\n]*\\))?[>#]",
+    "PagingCommand": "terminal length 0",
+    "ExitCommand": "exit",
+    "SamplePrompts": [
+      "nexus-1#",
+      "nexus-1# ",
+      "N9K.site-1#"
+    ],
+    "SampleConfigPrompts": [
+      "nexus-1(config)#",
+      "nexus-1(config-if)#",
+      "nexus-1(cfg-crypto-trustpoint)#"
+    ],
+    "UserExecPromptEnd": ">"
+  },
+  "Backup": {
+    "RunningConfig": "show running-config",
+    "StartupConfig": "show startup-config",
+    "Complete": {
+      "Type": "SizeOnly"
+    },
+    "RequiredLines": [],
+    "IgnoreInDiff": [
+      "^!Time:",
+      "^!Running configuration last done at:",
+      "^!Command: show running-config",
+      "^!Command: show startup-config",
+      "^!Startup config saved at:"
+    ]
+  },
+  "Reports": {
+    "Version": [
+      {
+        "Command": "show version"
+      }
+    ],
+    "Inventory": [
+      {
+        "Command": "show inventory"
+      }
+    ],
+    "Arp": [
+      {
+        "Command": "show ip arp"
+      }
+    ],
+    "Mac": [
+      {
+        "Command": "show mac address-table"
+      }
+    ],
+    "Interfaces": [
+      {
+        "Command": "show interface status"
+      }
+    ],
+    "Neighbors": [
+      {
+        "Command": "show cdp neighbors detail"
+      },
+      {
+        "Command": "show lldp neighbors detail"
+      }
+    ]
+  },
+  "CommandSets": {
+    "Health": [
+      "show clock",
+      "show version",
+      "show module"
+    ],
+    "AuthDiscovery": [
+      "show role",
+      "show user-account",
+      "show running-config | include ^aaa",
+      "show running-config | include ^role",
+      "show running-config | include ^tacacs",
+      "show running-config | include ^radius"
+    ]
+  },
+  "ExtraReadOnlyCommands": [],
+  "AllowAnyShow": true,
+  "Errors": [
+    "%\\s*Invalid command",
+    "%\\s*Incomplete command",
+    "%\\s*Permission denied",
+    "Syntax error while parsing",
+    "Command authorization failed",
+    "%\\s*Access denied"
+  ],
+  "Hints": {
+    "RejectedCommand": "The device rejected a command. Check syntax for this OS/version (e.g. show mac address-table vs show mac-address-table; use ProfileOverrides) and the account authorization: the login needs privilege level 15 (admin rights) on the switch, or the switch answers \"Invalid input\" to show running-config.",
+    "RejectedNotes": [
+      {
+        "Pattern": "%\\s*Invalid input",
+        "Text": "Likely cause: the login does not have privilege level 15 (admin rights) on this switch."
+      }
+    ]
+  },
+  "ReportSummary": "Cisco",
+  "Audit": "Cisco",
+  "Secrets": []
+}

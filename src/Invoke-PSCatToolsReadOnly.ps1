@@ -158,6 +158,7 @@ $script:KnownVendors      = @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlt
 $script:KnownActivityTypes = @('Device.Backup.RunningConfig', 'Device.CLI.ReadOnlyCommands', 'Device.Report')
 $script:KnownReportItems  = @('Version', 'Inventory', 'Arp', 'Mac', 'Interfaces', 'Neighbors')
 $script:SuccessStatuses   = @('Succeeded', 'Changed', 'Unchanged', 'FirstBackup')
+$script:PlatformTable     = @{}        # platform name -> the record of its file (Initialize-PlatformTable)
 $script:ParentLog         = [System.Collections.Generic.List[object]]::new()
 $script:LogFlushIndex     = 0
 $script:LogTextPath       = $null
@@ -908,126 +909,64 @@ function Get-Activities {
 
 #region 05 Vendor profile engine (data-driven, overridable from settings.json / per-device ProfileOverrides)
 
+function Initialize-PlatformTable {
+    # Parent only. Reads the platform files (PSCatTools.Common.psm1 checks their form) into $script:PlatformTable: platform
+    # name -> the record of its file. The files that come with the tool are in <ToolRoot>\platforms. A file there that
+    # cannot be used means the tool folder is damaged, so that is fatal.
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$ToolRoot)
+    $table = @{}
+    $broken = [System.Collections.Generic.List[string]]::new()
+    foreach ($record in @(Get-PSCatToolsPlatform -ToolRoot $ToolRoot)) {
+        if ([string]$record.Source -ne 'Shipped') { continue }
+        if ($record.Stray) {
+            # a file someone put into the tool's own folder: it is left out with a warning, and nothing else is disturbed
+            $strayText = "The file platforms\$([string]$record.FileName) is not used: $(@($record.Problems)[0])"
+            Write-ParentLog -Level 'WARN' -EventName 'PlatformFileNotUsed' -Message $strayText
+            Write-Host "WARNING: $strayText"
+            continue
+        }
+        if (-not $record.Valid) { $broken.Add("platforms\$([string]$record.FileName): $(@($record.Problems) -join ' ')"); continue }
+        $table[[string]$record.Name] = $record
+    }
+    if ($broken.Count -gt 0) { throw ("A platform file that comes with the tool cannot be used. Unpack the whole PSCatTools zip into one folder again.`n - " + ($broken -join "`n - ")) }
+    if ($table.Count -eq 0) { throw "No platform file was found in '$([System.IO.Path]::Combine($ToolRoot, 'platforms'))'. Unpack the whole PSCatTools zip into one folder: the platforms folder belongs next to the scripts." }
+    $script:PlatformTable = $table
+}
+
+function ConvertTo-BaseProfile {
+    # Pure. The values of a platform file under the names a profile has always had, so that Profiles in settings.json and
+    # ProfileOverrides in inventory.json keep their names and their meaning.
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param([Parameter(Mandatory = $true)][System.Collections.IDictionary]$Definition)
+    $reportCommands = @{}
+    foreach ($item in @($Definition['Reports'].Keys)) { $reportCommands[[string]$item] = @(@($Definition['Reports'][$item]) | ForEach-Object { [string]$_.Command }) }
+    return @{
+        DisablePagingCommand = [string]$Definition['Session']['PagingCommand']
+        SupportsEnable       = [bool]$Definition['Session']['SupportsEnable']
+        EnableCommand        = 'enable'
+        RunningConfigCommand = [string]$Definition['Backup']['RunningConfig']
+        StartupConfigCommand = [string]$Definition['Backup']['StartupConfig']
+        ExitCommand          = [string]$Definition['Session']['ExitCommand']
+        ReportCommands       = $reportCommands
+        DiffIgnorePatterns   = @($Definition['Backup']['IgnoreInDiff'])
+        CommandErrorPatterns = @($Definition['Errors'])
+    }
+}
+
 function Get-BuiltInProfiles {
+    # The base profile of every platform that can be used, by platform name. The values come from the platform files
+    # (Initialize-PlatformTable); nothing about a platform is written down in this script any more.
     [CmdletBinding()]
     param()
-
-    $iosIgnore = @(
-        '^!\s*Last configuration change at'
-        '^!\s*NVRAM config last updated'
-        '^ntp clock-period'
-        '^Current configuration\s*:\s*\d+\s*bytes'
-        '^Building configuration\.\.\.'
-        '^Using\s+\d+\s+out of\s+\d+\s+bytes'
-    )
-    $iosErrors = @(
-        '%\s*Invalid input'
-        '%\s*Ambiguous command'
-        '%\s*Incomplete command'
-        '%\s*Authorization failed'
-        'Command authorization failed'
-        '%\s*Unknown command'
-        '%\s*Access denied'
-        'startup-config is not present'
-    )
-    $iosxeExtraIgnore = @(
-        '^!\s*No configuration change since last restart'
-        '^\s+[0-9A-Fa-f]{8}(?:\s[0-9A-Fa-f]{1,8})*\s*$'
-        '^!.*\blicense\b'
-    )
-    $nxosIgnore = @(
-        '^!Time:'
-        '^!Running configuration last done at:'
-        '^!Command: show running-config'
-        '^!Command: show startup-config'
-        '^!Startup config saved at:'
-    )
-    $nxosErrors = @(
-        '%\s*Invalid command'
-        '%\s*Incomplete command'
-        '%\s*Permission denied'
-        'Syntax error while parsing'
-        'Command authorization failed'
-        '%\s*Access denied'
-    )
-
-    return @{
-        'Cisco.IOS'   = @{
-            DisablePagingCommand = 'terminal length 0'
-            SupportsEnable       = $true
-            EnableCommand        = 'enable'
-            RunningConfigCommand = 'show running-config'
-            StartupConfigCommand = 'show startup-config'
-            ExitCommand          = 'exit'
-            ReportCommands       = @{
-                Version    = @('show version')
-                Inventory  = @('show inventory')
-                Arp        = @('show ip arp')
-                Mac        = @('show mac address-table')
-                Interfaces = @('show ip interface brief', 'show interfaces status')
-                Neighbors  = @('show cdp neighbors detail')
-            }
-            DiffIgnorePatterns   = @($iosIgnore)
-            CommandErrorPatterns = @($iosErrors)
-        }
-        'Cisco.IOSXE' = @{
-            DisablePagingCommand = 'terminal length 0'
-            SupportsEnable       = $true
-            EnableCommand        = 'enable'
-            RunningConfigCommand = 'show running-config'
-            StartupConfigCommand = 'show startup-config'
-            ExitCommand          = 'exit'
-            ReportCommands       = @{
-                Version    = @('show version')
-                Inventory  = @('show inventory')
-                Arp        = @('show ip arp')
-                Mac        = @('show mac address-table')
-                Interfaces = @('show ip interface brief', 'show interfaces status')
-                Neighbors  = @('show cdp neighbors detail')
-            }
-            DiffIgnorePatterns   = @($iosIgnore + $iosxeExtraIgnore)
-            CommandErrorPatterns = @($iosErrors)
-        }
-        'Cisco.NXOS'  = @{
-            DisablePagingCommand = 'terminal length 0'
-            SupportsEnable       = $false
-            EnableCommand        = 'enable'
-            RunningConfigCommand = 'show running-config'
-            StartupConfigCommand = 'show startup-config'
-            ExitCommand          = 'exit'
-            ReportCommands       = @{
-                Version    = @('show version')
-                Inventory  = @('show inventory')
-                Arp        = @('show ip arp')
-                Mac        = @('show mac address-table')
-                Interfaces = @('show interface status')
-                Neighbors  = @('show cdp neighbors detail', 'show lldp neighbors detail')
-            }
-            DiffIgnorePatterns   = @($nxosIgnore)
-            CommandErrorPatterns = @($nxosErrors)
-        }
-        # PAN-OS (Palo Alto Networks firewalls and Panorama). Operational mode only: the tool never types 'configure'. There is no
-        # startup-config, so StartupConfigCommand is empty and a backup saves the running configuration alone.
-        'PaloAlto.PANOS' = @{
-            DisablePagingCommand = 'set cli pager off'
-            SupportsEnable       = $false
-            EnableCommand        = 'enable'
-            RunningConfigCommand = 'show config running'
-            StartupConfigCommand = ''
-            ExitCommand          = 'exit'
-            # No Inventory item: on PAN-OS 'show system info' holds the model and the serial number too, and Version already
-            # runs it. A job that asks for Inventory says that the item is not defined for this platform.
-            ReportCommands       = @{
-                Version    = @('show system info')
-                Arp        = @('show arp all')
-                Mac        = @('show mac all')
-                Interfaces = @('show interface all')
-                Neighbors  = @('show lldp neighbors all')
-            }
-            DiffIgnorePatterns   = @()
-            CommandErrorPatterns = @('^\s*Invalid syntax', '^\s*Unknown command', '^\s*Server error', 'Command authorization failed')
-        }
+    $profiles = @{}
+    foreach ($name in @($script:PlatformTable.Keys)) {
+        $record = $script:PlatformTable[$name]
+        if (-not $record.Usable) { continue }
+        $profiles[[string]$name] = ConvertTo-BaseProfile -Definition $record.Definition
     }
+    return $profiles
 }
 
 function Resolve-DeviceProfile {
@@ -4305,7 +4244,9 @@ function Get-MaskedPassThruResult {
 }
 
 function Test-ToolIntegrity {
-    # Compares every *.ps1 and *.psm1 listed in SHA256SUMS.txt (next to this script) with the file on disk. Config files are not checked: every site edits them.
+    # Compares every *.ps1 and *.psm1 listed in SHA256SUMS.txt (next to this script), and every platform file it lists as
+    # platforms/<name>.json, with the file on disk. Config files are not checked: every site edits them, and the platform
+    # files of your own (platforms.local) have their approval instead.
     # Returns problem strings (empty = OK). Detects accidental change and casual tampering only: whoever can edit the scripts can edit the sums file.
     [CmdletBinding()]
     [OutputType([string[]])]
@@ -4315,11 +4256,15 @@ function Test-ToolIntegrity {
     if (-not [System.IO.File]::Exists($sumsPath)) { return @('SHA256SUMS.txt was not found next to the scripts, so file integrity cannot be checked.') }
     $checked = 0
     foreach ($line in [System.IO.File]::ReadAllLines($sumsPath)) {
-        $match = [regex]::Match($line, '^\s*([0-9A-Fa-f]{64})\s+\*?(\S+\.(?:ps1|psm1))\s*\z')
+        $match = [regex]::Match($line, '^\s*([0-9A-Fa-f]{64})\s+\*?((?:platforms/)?\S+\.(?:ps1|psm1|json))\s*\z')
         if (-not $match.Success) { continue }
         $fileName = $match.Groups[2].Value
-        if (-not (Test-SafeName -Name $fileName)) { continue }
-        $filePath = [System.IO.Path]::Combine($Directory, $fileName)
+        $inPlatforms = $fileName.StartsWith('platforms/', [System.StringComparison]::Ordinal)
+        $baseName = if ($inPlatforms) { $fileName.Substring('platforms/'.Length) } else { $fileName }
+        # a script stands next to this one, a platform file in the platforms folder: nothing else is on the list
+        if ($inPlatforms -ne $baseName.EndsWith('.json', [System.StringComparison]::Ordinal)) { continue }
+        if (-not (Test-SafeName -Name $baseName)) { continue }
+        $filePath = if ($inPlatforms) { [System.IO.Path]::Combine($Directory, 'platforms', $baseName) } else { [System.IO.Path]::Combine($Directory, $baseName) }
         if (-not [System.IO.File]::Exists($filePath)) { $problems.Add("$fileName is listed in SHA256SUMS.txt but is missing."); continue }
         $checked++
         $actual = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256 -ErrorAction Stop).Hash
@@ -4679,6 +4624,8 @@ try {
     if (-not [System.IO.File]::Exists($commonModule)) { throw "PSCatTools.Common.psm1 was not found next to this script ($PSScriptRoot). Unpack the whole PSCatTools zip into one folder." }
     Import-Module -Name $commonModule -Force -ErrorAction Stop
     if ($integrityProblems.Count -eq 0) { Write-ParentLog -Level 'INFO' -EventName 'IntegrityCheck' -Message 'Script files match SHA256SUMS.txt.' }
+    # What the tool knows about each device type is in the platform files next to the scripts.
+    Initialize-PlatformTable -ToolRoot $PSScriptRoot
 
     if (-not $ValidateOnly) {
         $poshSsh = Get-Module -ListAvailable -Name 'Posh-SSH' | Where-Object { $_.Version -ge [version]'4.0.0' } | Select-Object -First 1

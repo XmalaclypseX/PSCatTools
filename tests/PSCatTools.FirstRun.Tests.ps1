@@ -253,14 +253,16 @@ Describe 'PAN-OS as a platform' {
     BeforeAll {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../src/Invoke-PSCatToolsReadOnly.ps1'), [ref]$null, [ref]$null)
         $names = 'Get-ReadOnlyPolicyData', 'New-PolicyVerdict', 'New-PolicyException', 'Split-CommandPipe', 'Test-ReadOnlyCommand', 'Get-PolicySelfTestCorpus', 'Invoke-PolicySelfTest',
-            'Get-PromptHostname', 'Test-ShellPager', 'Get-BuiltInProfiles', 'Resolve-DeviceProfile', 'Merge-ConfigTable', 'Get-ConfigValue', 'Test-RegexList', 'Get-SessionCommandPlan', 'Get-ActivityCommandPlan'
+            'Get-PromptHostname', 'Test-ShellPager', 'Get-BuiltInProfiles', 'Resolve-DeviceProfile', 'Merge-ConfigTable', 'Get-ConfigValue', 'Test-RegexList', 'Get-SessionCommandPlan', 'Get-ActivityCommandPlan',
+            'Initialize-PlatformTable', 'ConvertTo-BaseProfile'
         foreach ($fn in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in $names }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
         $script:KnownReportItems = @('Version', 'Inventory', 'Arp', 'Mac', 'Interfaces', 'Neighbors')
         $script:Settings = @{ Profiles = @{}; Security = @{} }
         function New-TestDevice { param([string]$Vendor, $Overrides = $null) return [pscustomobject]@{ Name = 'D1'; VendorProfile = $Vendor; EnableSecretName = ''; ProfileOverrides = $Overrides } }
+        Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
+        Initialize-PlatformTable -ToolRoot (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
         $script:Fw = Resolve-DeviceProfile -Device (New-TestDevice -Vendor 'PaloAlto.PANOS') -Settings $script:Settings
         $script:Ios = Resolve-DeviceProfile -Device (New-TestDevice -Vendor 'Cisco.IOS') -Settings $script:Settings
-        Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
     }
 
     It 'passes the tool''s own policy self-test, which now covers PAN-OS' {
