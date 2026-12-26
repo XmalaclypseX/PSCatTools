@@ -1,8 +1,9 @@
 #Requires -Version 7.6
 # PSCatTools.Common.psm1 - helpers shared by every PSCatTools script, so each rule exists in one place.
-# READ-ONLY: nothing in this module creates, changes or deletes anything. It reads settings.json, environment variables and,
-# for the saved-config audit, the files the backups stored. It never contacts a switch and never returns a secret value.
-# Tested floor: PowerShell 7.6. Cmdlets used: Get-Content, ConvertFrom-Json, Where-Object, ForEach-Object, Sort-Object, Select-Object, Export-ModuleMember.
+# READ-ONLY: nothing in this module creates, changes or deletes anything. It reads settings.json, environment variables, the
+# platform files and, for the saved-config audit, the files the backups stored. It never contacts a switch and never returns a
+# secret value. Nothing from a platform file is ever run: the files hold data only.
+# Tested floor: PowerShell 7.6. Cmdlets used: Get-Content, Get-ChildItem, ConvertFrom-Json, Where-Object, ForEach-Object, Sort-Object, Select-Object, Export-ModuleMember.
 
 Set-StrictMode -Version Latest
 
@@ -927,6 +928,714 @@ function Find-PSCatToolsConfigText {
 
 #endregion Saved-config audit
 
+#region Platform plug-ins (one JSON file per device type; data only, nothing in a file is ever run)
+
+# A platform file describes how one device type behaves at its command line: prompts, the command that switches paging off,
+# the commands for a backup and for the report items, what a complete configuration looks like, and how the device says
+# that it rejected a command. The files that come with the tool are in <tool folder>\platforms; your own are in
+# <settings folder>\platforms.local. Everything here only reads. Whether a command may be sent is never decided here: the
+# read-only guard in Invoke-PSCatToolsReadOnly.ps1 checks every line, whatever a file lists.
+
+$script:PlatformSchemaVersion = 1
+$script:PlatformMaxFileBytes = 262144
+$script:PlatformPatternSeconds = 2
+$script:PlatformNamePattern = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'      # the tool's rule for names that become file names; use with -cmatch
+$script:PlatformReservedNamePattern = '^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)'    # Windows reserved device names
+$script:PlatformSecretNamePattern = '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\z'
+$script:PlatformReportItems = @('Version', 'Inventory', 'Arp', 'Mac', 'Interfaces', 'Neighbors')
+$script:PlatformCompleteTypes = @('LastLine', 'BraceBlock', 'SizeOnly')
+$script:PlatformSummaryTypes = @('None', 'Cisco')
+$script:PlatformAuditTypes = @('None', 'Cisco', 'PanosFile')
+# The configuration-mode alarm that applies to every device, whatever a platform file or the settings say.
+$script:BuiltInConfigPromptPattern = '\((?:conf|cfg|ca|dhcp|vlan)[^)]*\)#'
+# Lines that make a careless pattern (a repeated group inside another repetition) take very long: tried on every pattern of a file.
+$script:PlatformProbeLines = @((('a' * 28) + '!'), (('a ' * 24) + '!'), (('1' * 28) + 'x'), (('ab-' * 12) + '!'))
+
+function Get-PSCatToolsConfigPromptPattern {
+    <#
+    .SYNOPSIS
+        The built-in pattern for a configuration-mode prompt. It applies to every device; a platform file or the settings can add to it, never take it away.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param()
+    return $script:BuiltInConfigPromptPattern
+}
+
+function Get-PSCatToolsReportItem {
+    <#
+    .SYNOPSIS
+        The names of the report items a job or a platform file can use.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param()
+    return [string[]]@($script:PlatformReportItems)
+}
+
+function Get-PSCatToolsPlatformFolder {
+    <#
+    .SYNOPSIS
+        Where platform files are read from: the folder that comes with the tool, and the folder for your own files.
+    .DESCRIPTION
+        Shipped is <ToolRoot>\platforms: those files are replaced with every update of the tool. Local is
+        <ConfigPath>\platforms.local, beside settings.json: an update leaves it alone. Neither folder is created here.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory = $true)][string]$ToolRoot,
+        [AllowEmptyString()][string]$ConfigPath = ''
+    )
+    $local = ''
+    if (-not [string]::IsNullOrWhiteSpace($ConfigPath)) { $local = [System.IO.Path]::Combine($ConfigPath, 'platforms.local') }
+    return [pscustomobject]@{ Shipped = [System.IO.Path]::Combine($ToolRoot, 'platforms'); Local = $local }
+}
+
+function Split-PSCatToolsPromptPattern {
+    <#
+    .SYNOPSIS
+        Cuts a prompt pattern into what stands in front of its (?<host>...) group, the group itself, and what follows it.
+    .DESCRIPTION
+        The tool learns the host name of a device from its first prompt and then waits for exactly that name. For that it
+        puts the name, as fixed text, in the place of the group. Problem says why a pattern cannot be used; it is empty
+        when the cut worked. Nothing is matched here.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([AllowNull()][AllowEmptyString()][string]$Pattern)
+    $text = [string]$Pattern
+    $result = [ordered]@{ Prefix = ''; Group = ''; Suffix = ''; Problem = '' }
+    $open = '(?<host>'
+    $start = $text.IndexOf($open, [System.StringComparison]::Ordinal)
+    if ($start -lt 0) { $result['Problem'] = "it has no (?<host>...) group; the tool needs one to learn the host name from the prompt"; return [pscustomobject]$result }
+    if ($text.IndexOf($open, $start + 1, [System.StringComparison]::Ordinal) -ge 0) { $result['Problem'] = 'it has more than one (?<host>...) group'; return [pscustomobject]$result }
+    $depth = 1
+    $index = $start + $open.Length
+    $end = -1
+    while ($index -lt $text.Length) {
+        $character = $text[$index]
+        if ($character -ceq '\') { $index += 2; continue }
+        if ($character -ceq '[') {
+            # a character class: parentheses in it are ordinary characters; a ']' right after '[' or '[^' is one too
+            $index++
+            if (($index -lt $text.Length) -and ($text[$index] -ceq '^')) { $index++ }
+            if (($index -lt $text.Length) -and ($text[$index] -ceq ']')) { $index++ }
+            while (($index -lt $text.Length) -and ($text[$index] -cne ']')) { if ($text[$index] -ceq '\') { $index++ }; $index++ }
+            $index++
+            continue
+        }
+        if ($character -ceq '(') { $depth++ }
+        elseif ($character -ceq ')') { $depth--; if ($depth -eq 0) { $end = $index; break } }
+        $index++
+    }
+    if ($end -lt 0) { $result['Problem'] = 'its (?<host>...) group is not closed'; return [pscustomobject]$result }
+    $result['Prefix'] = $text.Substring(0, $start)
+    $result['Group'] = $text.Substring($start, $end - $start + 1)
+    $result['Suffix'] = $text.Substring($end + 1)
+    return [pscustomobject]$result
+}
+
+function Get-PSCatToolsPromptRegexText {
+    <#
+    .SYNOPSIS
+        The pattern text the tool waits for at the end of an answer: any prompt of the platform, or the prompt of one host.
+    .DESCRIPTION
+        Without Hostname: the prompt pattern as the platform file gives it. With Hostname: the same pattern with that name,
+        as fixed text, in the place of the (?<host>...) group. Both are tied to the start of a line and to the end of the text.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Prefix,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Group,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Suffix,
+        [AllowEmptyString()][string]$Hostname = ''
+    )
+    $middle = $Group
+    if ($Hostname.Length -gt 0) { $middle = '(?:' + [regex]::Escape($Hostname) + ')' }
+    return ('(?m)^(?:' + $Prefix + $middle + $Suffix + ')\s*\z')
+}
+
+function Test-PSCatToolsPlatformPattern {
+    # One pattern of a platform file: it must compile, must not be empty, and must not take longer than the time limit on
+    # the probe lines. Adds what is wrong to Problems and returns $true when the pattern can be used.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowNull()]$Pattern,
+        [Parameter(Mandatory = $true)][string]$Where,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$Problems
+    )
+    if ($Pattern -isnot [string]) { $Problems.Add("$Where must be text (a regular expression)."); return $false }
+    if ([string]::IsNullOrWhiteSpace($Pattern)) { $Problems.Add("$Where is empty (it would match every line)."); return $false }
+    if ($Pattern.Length -gt 1000) { $Problems.Add("$Where is longer than 1000 characters."); return $false }
+    $limit = [timespan]::FromSeconds($script:PlatformPatternSeconds)
+    try { $regex = [regex]::new($Pattern, [System.Text.RegularExpressions.RegexOptions]::None, $limit) }
+    catch { $Problems.Add("$Where is not a valid regular expression: $($_.Exception.Message)"); return $false }
+    foreach ($probe in $script:PlatformProbeLines) {
+        try { [void]$regex.IsMatch($probe) }
+        catch [System.Text.RegularExpressions.RegexMatchTimeoutException] {
+            $Problems.Add("$Where took longer than $($script:PlatformPatternSeconds) seconds on a short test line. Make it simpler: avoid a repeated group inside another repetition, such as (a+)+.")
+            return $false
+        }
+    }
+    return $true
+}
+
+function Test-PSCatToolsPlatformCommandText {
+    # The form of one command in a platform file: one line of plain printable text. Whether it may be sent is the guard's
+    # decision, not this function's.
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [AllowNull()]$Command,
+        [Parameter(Mandatory = $true)][string]$Where,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$Problems
+    )
+    if ($Command -isnot [string]) { $Problems.Add("$Where must be text (one command)."); return $false }
+    if ($Command.Length -eq 0) { $Problems.Add("$Where is empty."); return $false }
+    if ($Command.Length -gt 512) { $Problems.Add("$Where is longer than 512 characters."); return $false }
+    if ($Command -cmatch '[^\x20-\x7E]') { $Problems.Add("$Where holds a line break, a control character or a character outside plain ASCII."); return $false }
+    if ($Command -cne $Command.Trim()) { $Problems.Add("$Where starts or ends with a space."); return $false }
+    return $true
+}
+
+function Test-PSCatToolsPlatformKey {
+    # Unknown keys are an error, as in the settings files: a misspelled key would otherwise be ignored without a word.
+    # Keys that start with '_' or '$' are comments.
+    [CmdletBinding()]
+    param(
+        [AllowNull()]$Table,
+        [Parameter(Mandatory = $true)][string[]]$Allowed,
+        [Parameter(Mandatory = $true)][string]$Where,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][System.Collections.Generic.List[string]]$Problems
+    )
+    if ($Table -isnot [System.Collections.IDictionary]) { return }
+    $seen = @{}
+    foreach ($key in @($Table.Keys)) {
+        $keyText = [string]$key
+        if ($keyText.StartsWith('_') -or $keyText.StartsWith('$')) { continue }
+        $lower = $keyText.ToLowerInvariant()
+        if ($seen.ContainsKey($lower)) { $Problems.Add("$Where has keys that differ only by case: '$($seen[$lower])' and '$keyText'."); continue }
+        $seen[$lower] = $keyText
+        if (@($Allowed | Where-Object { $_ -ceq $keyText }).Count -eq 0) {
+            $Problems.Add("$Where has an unknown key '$keyText' (allowed: $($Allowed -join ', '); the spelling is case-sensitive). A misspelled key would be ignored silently.")
+        }
+    }
+}
+
+function Get-PSCatToolsPlatformValue {
+    # Case-sensitive read of one key of a parsed JSON object; $null when it is not there.
+    [CmdletBinding()]
+    param([AllowNull()]$Table, [Parameter(Mandatory = $true)][string]$Name)
+    if ($Table -isnot [System.Collections.IDictionary]) { return $null }
+    # the comma keeps a list a list: without it a list of one element would come back as that element, and an empty one as nothing
+    foreach ($key in @($Table.Keys)) { if ([string]$key -ceq $Name) { return , $Table[$key] } }
+    return $null
+}
+
+function ConvertTo-PSCatToolsPlatformList {
+    # A JSON array as a .NET array (also when it holds one element or none); $null for anything that is not an array.
+    [CmdletBinding()]
+    param([AllowNull()]$Value)
+    if ($null -eq $Value) { return $null }
+    if (($Value -is [string]) -or ($Value -is [System.Collections.IDictionary]) -or ($Value -isnot [System.Collections.IEnumerable])) { return $null }
+    return , [object[]]@($Value)
+}
+
+function Read-PSCatToolsPlatformFile {
+    <#
+    .SYNOPSIS
+        Reads one platform file and checks its form. Never runs anything from the file and contacts no device.
+    .DESCRIPTION
+        Returns one record: Name (from the file name), FileName, Path, Source, Sha256 of the bytes, Valid, Problems (why the
+        file cannot be used), Notes (what you should know about a file that can be used) and Definition (the checked
+        values, with every optional value filled in; $null when the file is not valid).
+        The checks: size, JSON, no unknown or doubled key, the fixed set of values for each key, every pattern compiles and
+        is quick on short test lines, every command is one line of plain text, and the sample prompts behave as the file
+        says: a sample prompt is found by the prompt pattern, gives a host name, and does not set off the
+        configuration-mode alarm; a sample configuration prompt does set it off. A file from the Local folder may not
+        switch on what only the tool's own platforms may use (Session.SupportsEnable).
+    .PARAMETER Source
+        Shipped (the file came with the tool) or Local (your own file).
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][ValidateSet('Shipped', 'Local')][string]$Source
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $fileName = [System.IO.Path]::GetFileName($Path)
+    $name = [System.IO.Path]::GetFileNameWithoutExtension($Path)
+    $record = [ordered]@{ Name = $name; FileName = $fileName; Path = $Path; Source = $Source; Sha256 = ''; Valid = $false; Problems = @(); Notes = @(); Definition = $null; State = 'Invalid'; Usable = $false }
+    $finish = {
+        $record['Problems'] = [string[]]$problems.ToArray()
+        $record['Notes'] = [string[]]$notes.ToArray()
+        $record['Valid'] = ($problems.Count -eq 0) -and ($null -ne $record['Definition'])
+        if (-not $record['Valid']) { $record['Definition'] = $null }
+        return [pscustomobject]$record
+    }
+
+    if ((-not ($name -cmatch $script:PlatformNamePattern)) -or ($name -match $script:PlatformReservedNamePattern)) {
+        $problems.Add("the file name '$fileName' is not '<platform name>.json' with a plain name (ASCII letters, digits, '.', '_', '-'; at most 64 characters; it starts with a letter or digit and does not end with a dot).")
+    }
+    $bytes = $null
+    try {
+        $info = [System.IO.FileInfo]::new($Path)
+        if (-not $info.Exists) { $problems.Add('the file was not found.'); return (& $finish) }
+        if ($info.Length -gt $script:PlatformMaxFileBytes) { $problems.Add("the file is larger than $($script:PlatformMaxFileBytes) bytes."); return (& $finish) }
+        $bytes = [System.IO.File]::ReadAllBytes($Path)
+    }
+    catch { $problems.Add("the file could not be read: $($_.Exception.Message)"); return (& $finish) }
+    $record['Sha256'] = [System.BitConverter]::ToString([System.Security.Cryptography.SHA256]::HashData($bytes)).Replace('-', '')
+    $textProblem = Get-PSCatToolsTextProblem -Bytes $bytes
+    if ($textProblem.Length -gt 0) { $problems.Add($textProblem + '.'); return (& $finish) }
+    $text = ''
+    if (($bytes.Length -ge 2) -and ($bytes[0] -eq 0xFF) -and ($bytes[1] -eq 0xFE)) { $text = [System.Text.Encoding]::Unicode.GetString($bytes, 2, $bytes.Length - 2) }
+    elseif (($bytes.Length -ge 2) -and ($bytes[0] -eq 0xFE) -and ($bytes[1] -eq 0xFF)) { $text = [System.Text.Encoding]::BigEndianUnicode.GetString($bytes, 2, $bytes.Length - 2) }
+    elseif (($bytes.Length -ge 3) -and ($bytes[0] -eq 0xEF) -and ($bytes[1] -eq 0xBB) -and ($bytes[2] -eq 0xBF)) { $text = [System.Text.Encoding]::UTF8.GetString($bytes, 3, $bytes.Length - 3) }
+    else { $text = [System.Text.Encoding]::UTF8.GetString($bytes) }
+    $document = $null
+    try { $document = ConvertFrom-Json -InputObject $text -AsHashtable -DateKind String -ErrorAction Stop }
+    catch { $problems.Add("it is not valid JSON: $($_.Exception.Message)"); return (& $finish) }
+    if ($document -isnot [System.Collections.IDictionary]) { $problems.Add('its top-level value must be a JSON object.'); return (& $finish) }
+
+    $topKeys = @('SchemaVersion', 'Name', 'DisplayName', 'Hint', 'Defaults', 'Session', 'Backup', 'Reports', 'CommandSets', 'ExtraReadOnlyCommands', 'AllowAnyShow', 'Errors', 'Hints', 'ReportSummary', 'Audit', 'Secrets')
+    Test-PSCatToolsPlatformKey -Table $document -Allowed $topKeys -Where 'the file' -Problems $problems
+
+    # ---- SchemaVersion, Name, DisplayName, Hint
+    $schema = Get-PSCatToolsPlatformValue -Table $document -Name 'SchemaVersion'
+    if (($schema -isnot [int]) -and ($schema -isnot [long])) { $problems.Add("SchemaVersion is required and must be the whole number $($script:PlatformSchemaVersion).") }
+    elseif ([long]$schema -ne $script:PlatformSchemaVersion) { $problems.Add("SchemaVersion is $schema; this version of the tool reads SchemaVersion $($script:PlatformSchemaVersion) only.") }
+    $declaredName = Get-PSCatToolsPlatformValue -Table $document -Name 'Name'
+    if ($declaredName -isnot [string]) { $problems.Add('Name is required and must be text.') }
+    elseif ($declaredName -cne $name) { $problems.Add("Name is '$declaredName' but the file is called '$fileName'. The file of a platform is named '<Name>.json', letter for letter.") }
+    $displayName = Get-PSCatToolsPlatformValue -Table $document -Name 'DisplayName'
+    if (($displayName -isnot [string]) -or [string]::IsNullOrWhiteSpace($displayName) -or ($displayName.Length -gt 80) -or ($displayName -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('DisplayName is required: one line of text, at most 80 characters.'); $displayName = '' }
+    $hint = Get-PSCatToolsPlatformValue -Table $document -Name 'Hint'
+    if ($null -eq $hint) { $hint = '' }
+    elseif (($hint -isnot [string]) -or ($hint.Length -gt 200) -or ($hint -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('Hint must be one line of text, at most 200 characters.'); $hint = '' }
+
+    # ---- Defaults
+    $defaults = [ordered]@{ CredentialSecretName = ''; Group = '' }
+    $defaultsRaw = Get-PSCatToolsPlatformValue -Table $document -Name 'Defaults'
+    if ($null -ne $defaultsRaw) {
+        if ($defaultsRaw -isnot [System.Collections.IDictionary]) { $problems.Add('Defaults must be a JSON object.') }
+        else {
+            Test-PSCatToolsPlatformKey -Table $defaultsRaw -Allowed @('CredentialSecretName', 'Group') -Where 'Defaults' -Problems $problems
+            $secretName = Get-PSCatToolsPlatformValue -Table $defaultsRaw -Name 'CredentialSecretName'
+            if ($null -ne $secretName) {
+                if (($secretName -isnot [string]) -or (-not ($secretName -cmatch $script:PlatformSecretNamePattern))) { $problems.Add("Defaults.CredentialSecretName must be a plain name (ASCII letters, digits, '.', '_', '-'; at most 128 characters).") }
+                else { $defaults['CredentialSecretName'] = $secretName }
+            }
+            $group = Get-PSCatToolsPlatformValue -Table $defaultsRaw -Name 'Group'
+            if ($null -ne $group) {
+                if (($group -isnot [string]) -or (-not ($group -cmatch $script:PlatformNamePattern)) -or ($group -match $script:PlatformReservedNamePattern)) { $problems.Add("Defaults.Group must be a plain group name (ASCII letters, digits, '.', '_', '-'; at most 64 characters).") }
+                else { $defaults['Group'] = $group }
+            }
+        }
+    }
+
+    # ---- Session
+    $session = [ordered]@{ PromptPattern = ''; PromptPrefix = ''; PromptGroup = ''; PromptSuffix = ''; ConfigModePromptPattern = ''; PagingCommand = ''; ExitCommand = ''; SamplePrompts = @(); SampleConfigPrompts = @(); UserExecPromptEnd = ''; SupportsEnable = $false }
+    $sessionRaw = Get-PSCatToolsPlatformValue -Table $document -Name 'Session'
+    if ($sessionRaw -isnot [System.Collections.IDictionary]) { $problems.Add('Session is required and must be a JSON object.') }
+    else {
+        Test-PSCatToolsPlatformKey -Table $sessionRaw -Allowed @('PromptPattern', 'ConfigModePromptPattern', 'PagingCommand', 'ExitCommand', 'SamplePrompts', 'SampleConfigPrompts', 'UserExecPromptEnd', 'SupportsEnable') -Where 'Session' -Problems $problems
+        $promptPattern = Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'PromptPattern'
+        $promptOk = Test-PSCatToolsPlatformPattern -Pattern $promptPattern -Where 'Session.PromptPattern' -Problems $problems
+        if ($promptOk) {
+            $cut = Split-PSCatToolsPromptPattern -Pattern $promptPattern
+            if (([string]$cut.Problem).Length -gt 0) { $problems.Add("Session.PromptPattern cannot be used: $([string]$cut.Problem).") ; $promptOk = $false }
+            else { $session['PromptPattern'] = $promptPattern; $session['PromptPrefix'] = [string]$cut.Prefix; $session['PromptGroup'] = [string]$cut.Group; $session['PromptSuffix'] = [string]$cut.Suffix }
+        }
+        $configPattern = Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'ConfigModePromptPattern'
+        $configOk = $true
+        if ($null -ne $configPattern) {
+            $configOk = Test-PSCatToolsPlatformPattern -Pattern $configPattern -Where 'Session.ConfigModePromptPattern' -Problems $problems
+            if ($configOk) { $session['ConfigModePromptPattern'] = $configPattern }
+        }
+        $paging = Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'PagingCommand'
+        if (Test-PSCatToolsPlatformCommandText -Command $paging -Where 'Session.PagingCommand' -Problems $problems) { $session['PagingCommand'] = $paging }
+        $exit = Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'ExitCommand'
+        if (($exit -isnot [string]) -or (@('exit', 'logout') -cnotcontains $exit)) { $problems.Add("Session.ExitCommand is required and must be 'exit' or 'logout'.") }
+        else { $session['ExitCommand'] = $exit }
+        $userExecEnd = Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'UserExecPromptEnd'
+        if ($null -ne $userExecEnd) {
+            if (($userExecEnd -isnot [string]) -or ($userExecEnd.Length -eq 0) -or ($userExecEnd.Length -gt 8) -or ($userExecEnd -cmatch '[^\x21-\x7E]')) { $problems.Add('Session.UserExecPromptEnd must be 1 to 8 printable characters without a space (the end of a prompt that stands for a login without full rights, for example ">").') }
+            else { $session['UserExecPromptEnd'] = $userExecEnd }
+        }
+        $supportsEnable = Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'SupportsEnable'
+        if ($null -ne $supportsEnable) {
+            if ($supportsEnable -isnot [bool]) { $problems.Add('Session.SupportsEnable must be true or false.') }
+            elseif ($supportsEnable -and ($Source -ne 'Shipped')) { $problems.Add("Session.SupportsEnable is true. Raising a session with 'enable' is a login with an extra step, which only the platforms that come with the tool can use; a file of your own cannot switch it on.") }
+            else { $session['SupportsEnable'] = [bool]$supportsEnable }
+        }
+        # the sample prompts prove the two patterns
+        $samples = ConvertTo-PSCatToolsPlatformList -Value (Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'SamplePrompts')
+        $configSamples = ConvertTo-PSCatToolsPlatformList -Value (Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'SampleConfigPrompts')
+        $sampleOk = $true
+        if (($null -eq $samples) -or ($samples.Count -eq 0)) { $problems.Add('Session.SamplePrompts is required: a list with at least one prompt as the device shows it, for example ["fw01>"].'); $sampleOk = $false }
+        if (($null -ne (Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'SampleConfigPrompts')) -and ($null -eq $configSamples)) { $problems.Add('Session.SampleConfigPrompts must be a list of prompts.'); $sampleOk = $false }
+        if ($null -eq $configSamples) { $configSamples = [object[]]@() }
+        if (($session['ConfigModePromptPattern'].Length -gt 0) -and ($configSamples.Count -eq 0)) { $problems.Add('Session.SampleConfigPrompts is required when Session.ConfigModePromptPattern is given: at least one configuration-mode prompt that the pattern has to catch.'); $sampleOk = $false }
+        foreach ($sample in @($samples) + @($configSamples)) {
+            if (($sample -isnot [string]) -or ($sample.Length -eq 0) -or ($sample.Length -gt 200) -or ($sample -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('Session.SamplePrompts and Session.SampleConfigPrompts hold prompts as text: one line each, at most 200 characters.'); $sampleOk = $false; break }
+        }
+        if ($sampleOk -and $promptOk -and $configOk) {
+            $session['SamplePrompts'] = [string[]]@($samples)
+            $session['SampleConfigPrompts'] = [string[]]@($configSamples)
+            $limit = [timespan]::FromSeconds($script:PlatformPatternSeconds)
+            $none = [System.Text.RegularExpressions.RegexOptions]::None
+            try {
+                $anyPrompt = [regex]::new((Get-PSCatToolsPromptRegexText -Prefix $session['PromptPrefix'] -Group $session['PromptGroup'] -Suffix $session['PromptSuffix']), $none, $limit)
+                # the alarm as the tool applies it: the built-in pattern and the file's pattern, tied to the end of the line
+                $alarmText = $script:BuiltInConfigPromptPattern
+                if ($session['ConfigModePromptPattern'].Length -gt 0) { $alarmText = '(?:' + $alarmText + ')|' + $session['ConfigModePromptPattern'] }
+                $alarm = [regex]::new('(?:' + $alarmText + ')\s*\z', $none, $limit)
+                foreach ($sample in $session['SamplePrompts']) {
+                    $match = $anyPrompt.Match($sample)
+                    if (-not $match.Success) { $problems.Add("Session.SamplePrompts: the prompt pattern does not find the sample prompt '$sample' (the pattern has to cover the whole prompt, from the start of the line to its end)."); continue }
+                    $hostName = [string]$match.Groups['host'].Value
+                    if ($hostName.Length -eq 0) { $problems.Add("Session.SamplePrompts: the (?<host>...) group is empty for the sample prompt '$sample'."); continue }
+                    $thisHost = [regex]::new((Get-PSCatToolsPromptRegexText -Prefix $session['PromptPrefix'] -Group $session['PromptGroup'] -Suffix $session['PromptSuffix'] -Hostname $hostName), $none, $limit)
+                    if (-not $thisHost.IsMatch($sample)) { $problems.Add("Session.SamplePrompts: with the host name '$hostName' in the place of the (?<host>...) group, the pattern no longer finds the sample prompt '$sample'.") }
+                    if ($alarm.IsMatch($sample)) { $problems.Add("Session.SamplePrompts: the sample prompt '$sample' sets off the configuration-mode alarm, so every session would end at once. A normal prompt must not look like a configuration-mode prompt.") }
+                }
+                foreach ($sample in $session['SampleConfigPrompts']) {
+                    if (-not $alarm.IsMatch($sample)) { $problems.Add("Session.SampleConfigPrompts: the configuration-mode alarm does not catch the sample prompt '$sample'. Session.ConfigModePromptPattern has to match it at the end of the line.") }
+                }
+            }
+            catch [System.Text.RegularExpressions.RegexMatchTimeoutException] { $problems.Add("Session: a prompt pattern took longer than $($script:PlatformPatternSeconds) seconds on one of the sample prompts. Make the pattern simpler.") }
+            catch { $problems.Add("Session: the prompt patterns could not be tried on the sample prompts: $($_.Exception.Message)") }
+        }
+    }
+
+    # ---- Backup
+    $backup = [ordered]@{ RunningConfig = ''; StartupConfig = ''; Complete = [ordered]@{ Type = 'SizeOnly'; Value = '' }; RequiredLines = @(); IgnoreInDiff = @() }
+    $backupRaw = Get-PSCatToolsPlatformValue -Table $document -Name 'Backup'
+    if ($backupRaw -isnot [System.Collections.IDictionary]) { $problems.Add('Backup is required and must be a JSON object.') }
+    else {
+        Test-PSCatToolsPlatformKey -Table $backupRaw -Allowed @('RunningConfig', 'StartupConfig', 'Complete', 'RequiredLines', 'IgnoreInDiff') -Where 'Backup' -Problems $problems
+        $running = Get-PSCatToolsPlatformValue -Table $backupRaw -Name 'RunningConfig'
+        if (Test-PSCatToolsPlatformCommandText -Command $running -Where 'Backup.RunningConfig' -Problems $problems) { $backup['RunningConfig'] = $running }
+        $startup = Get-PSCatToolsPlatformValue -Table $backupRaw -Name 'StartupConfig'
+        if (($null -ne $startup) -and (-not (($startup -is [string]) -and ($startup.Length -eq 0)))) {
+            if (Test-PSCatToolsPlatformCommandText -Command $startup -Where 'Backup.StartupConfig' -Problems $problems) { $backup['StartupConfig'] = $startup }
+        }
+        $completeRaw = Get-PSCatToolsPlatformValue -Table $backupRaw -Name 'Complete'
+        if ($completeRaw -isnot [System.Collections.IDictionary]) { $problems.Add('Backup.Complete is required: { "Type": "LastLine", "Value": "<the last line>" }, { "Type": "BraceBlock" } or { "Type": "SizeOnly" }.') }
+        else {
+            Test-PSCatToolsPlatformKey -Table $completeRaw -Allowed @('Type', 'Value') -Where 'Backup.Complete' -Problems $problems
+            $completeType = Get-PSCatToolsPlatformValue -Table $completeRaw -Name 'Type'
+            $completeValue = Get-PSCatToolsPlatformValue -Table $completeRaw -Name 'Value'
+            if (($completeType -isnot [string]) -or ($script:PlatformCompleteTypes -cnotcontains $completeType)) { $problems.Add("Backup.Complete.Type must be one of: $($script:PlatformCompleteTypes -join ', ').") }
+            else {
+                $valueIsLine = ($completeValue -is [string]) -and ($completeValue.Trim().Length -gt 0) -and ($completeValue.Length -le 200) -and (-not ($completeValue -cmatch '[\x00-\x1F\x7F]')) -and ($completeValue -ceq $completeValue.Trim())
+                if ($completeType -ceq 'LastLine') {
+                    if (-not $valueIsLine) { $problems.Add('Backup.Complete.Value is required for the type LastLine: the line a complete configuration finishes with, for example "end".') }
+                    else { $backup['Complete'] = [ordered]@{ Type = 'LastLine'; Value = $completeValue } }
+                }
+                elseif ($completeType -ceq 'BraceBlock') {
+                    if ($null -eq $completeValue) { $backup['Complete'] = [ordered]@{ Type = 'BraceBlock'; Value = '' } }
+                    elseif (-not $valueIsLine) { $problems.Add('Backup.Complete.Value, for the type BraceBlock, is the line a configuration starts with (for example "config {"); leave the key out to judge every capture.') }
+                    else { $backup['Complete'] = [ordered]@{ Type = 'BraceBlock'; Value = $completeValue } }
+                }
+                else {
+                    if ($null -ne $completeValue) { $problems.Add('Backup.Complete.Value is not used with the type SizeOnly; leave it out.') }
+                    else { $backup['Complete'] = [ordered]@{ Type = 'SizeOnly'; Value = '' } }
+                }
+            }
+        }
+        foreach ($listName in 'RequiredLines', 'IgnoreInDiff') {
+            $listRaw = Get-PSCatToolsPlatformValue -Table $backupRaw -Name $listName
+            if ($null -eq $listRaw) { continue }
+            $list = ConvertTo-PSCatToolsPlatformList -Value $listRaw
+            if ($null -eq $list) { $problems.Add("Backup.$listName must be a list of patterns."); continue }
+            $kept = [System.Collections.Generic.List[string]]::new()
+            for ($i = 0; $i -lt $list.Count; $i++) { if (Test-PSCatToolsPlatformPattern -Pattern $list[$i] -Where ('Backup.{0}[{1}]' -f $listName, $i) -Problems $problems) { $kept.Add([string]$list[$i]) } }
+            $backup[$listName] = [string[]]$kept.ToArray()
+        }
+    }
+
+    # ---- Reports
+    $reports = [ordered]@{}
+    $reportsRaw = Get-PSCatToolsPlatformValue -Table $document -Name 'Reports'
+    $optionalCount = 0
+    if ($null -ne $reportsRaw) {
+        if ($reportsRaw -isnot [System.Collections.IDictionary]) { $problems.Add('Reports must be a JSON object.') }
+        else {
+            Test-PSCatToolsPlatformKey -Table $reportsRaw -Allowed $script:PlatformReportItems -Where 'Reports' -Problems $problems
+            foreach ($item in $script:PlatformReportItems) {
+                $entriesRaw = Get-PSCatToolsPlatformValue -Table $reportsRaw -Name $item
+                if ($null -eq $entriesRaw) { continue }
+                $entries = ConvertTo-PSCatToolsPlatformList -Value $entriesRaw
+                if (($null -eq $entries) -or ($entries.Count -eq 0)) { $problems.Add("Reports.$item must be a list with at least one entry such as { `"Command`": `"show version`" }. Leave the item out when the platform has no command for it."); continue }
+                $rows = [System.Collections.Generic.List[object]]::new()
+                for ($i = 0; $i -lt $entries.Count; $i++) {
+                    $entry = $entries[$i]
+                    $where = 'Reports.{0}[{1}]' -f $item, $i
+                    if ($entry -isnot [System.Collections.IDictionary]) { $problems.Add("$where must be a JSON object such as { `"Command`": `"show version`" }."); continue }
+                    Test-PSCatToolsPlatformKey -Table $entry -Allowed @('Command', 'Optional') -Where $where -Problems $problems
+                    $optional = Get-PSCatToolsPlatformValue -Table $entry -Name 'Optional'
+                    if ($null -eq $optional) { $optional = $false }
+                    elseif ($optional -isnot [bool]) { $problems.Add("$where.Optional must be true or false."); $optional = $false }
+                    if ($optional) { $optionalCount++ }
+                    $command = Get-PSCatToolsPlatformValue -Table $entry -Name 'Command'
+                    if (Test-PSCatToolsPlatformCommandText -Command $command -Where "$where.Command" -Problems $problems) { $rows.Add([pscustomobject]@{ Command = [string]$command; Optional = [bool]$optional }) }
+                }
+                $reports[$item] = [object[]]$rows.ToArray()
+            }
+        }
+    }
+    if ($optionalCount -gt 0) { $notes.Add("$optionalCount report command(s) are marked Optional. This version of the tool reads the mark and does not act on it yet: a command the device rejects still fails its job.") }
+
+    # ---- CommandSets, ExtraReadOnlyCommands, AllowAnyShow
+    $commandSets = [ordered]@{}
+    $setsRaw = Get-PSCatToolsPlatformValue -Table $document -Name 'CommandSets'
+    if ($null -ne $setsRaw) {
+        if ($setsRaw -isnot [System.Collections.IDictionary]) { $problems.Add('CommandSets must be a JSON object: a name and its list of commands.') }
+        else {
+            $seenSets = @{}
+            foreach ($setKey in @($setsRaw.Keys)) {
+                $setName = [string]$setKey
+                if ($setName.StartsWith('_') -or $setName.StartsWith('$')) { continue }
+                if ((-not ($setName -cmatch $script:PlatformNamePattern)) -or ($setName -match $script:PlatformReservedNamePattern)) { $problems.Add("CommandSets: '$setName' is not a plain name (ASCII letters, digits, '.', '_', '-'; at most 64 characters)."); continue }
+                if ($seenSets.ContainsKey($setName.ToLowerInvariant())) { $problems.Add("CommandSets has names that differ only by case: '$($seenSets[$setName.ToLowerInvariant()])' and '$setName'."); continue }
+                $seenSets[$setName.ToLowerInvariant()] = $setName
+                $commands = ConvertTo-PSCatToolsPlatformList -Value $setsRaw[$setKey]
+                if (($null -eq $commands) -or ($commands.Count -eq 0)) { $problems.Add("CommandSets.$setName must be a list with at least one command."); continue }
+                $kept = [System.Collections.Generic.List[string]]::new()
+                for ($i = 0; $i -lt $commands.Count; $i++) { if (Test-PSCatToolsPlatformCommandText -Command $commands[$i] -Where ('CommandSets.{0}[{1}]' -f $setName, $i) -Problems $problems) { $kept.Add([string]$commands[$i]) } }
+                $commandSets[$setName] = [string[]]$kept.ToArray()
+            }
+        }
+    }
+    $extraCommands = [string[]]@()
+    $extraRaw = Get-PSCatToolsPlatformValue -Table $document -Name 'ExtraReadOnlyCommands'
+    if ($null -ne $extraRaw) {
+        $extraList = ConvertTo-PSCatToolsPlatformList -Value $extraRaw
+        if ($null -eq $extraList) { $problems.Add('ExtraReadOnlyCommands must be a list of commands.') }
+        else {
+            $kept = [System.Collections.Generic.List[string]]::new()
+            for ($i = 0; $i -lt $extraList.Count; $i++) {
+                $where = 'ExtraReadOnlyCommands[{0}]' -f $i
+                if (-not (Test-PSCatToolsPlatformCommandText -Command $extraList[$i] -Where $where -Problems $problems)) { continue }
+                if ([string]$extraList[$i] -match '^show(?:\s|\z)') { $problems.Add("$where is a show command. ExtraReadOnlyCommands is for exact commands that do not start with 'show'; list a show command under Reports or CommandSets."); continue }
+                if ([string]$extraList[$i] -match '[|*]') { $problems.Add("$where holds '|' or '*'. An extra command is exact text: no pipe and no wildcard."); continue }
+                $kept.Add([string]$extraList[$i])
+            }
+            $extraCommands = [string[]]$kept.ToArray()
+        }
+    }
+    $allowAnyShow = Get-PSCatToolsPlatformValue -Table $document -Name 'AllowAnyShow'
+    if ($null -eq $allowAnyShow) { $allowAnyShow = $false }
+    elseif ($allowAnyShow -isnot [bool]) { $problems.Add('AllowAnyShow must be true or false.'); $allowAnyShow = $false }
+    if ($allowAnyShow -and ($Source -eq 'Local')) { $notes.Add("AllowAnyShow is true: every 'show ...' command of a job or of a one-off command can be sent to a device of this platform, not only the commands this file lists. On a platform where a show command can change something, leave it out.") }
+
+    # ---- Errors, Hints, ReportSummary, Audit, Secrets
+    $patternLists = [ordered]@{ Errors = [string[]]@(); Secrets = [string[]]@() }
+    foreach ($listName in 'Errors', 'Secrets') {
+        $listRaw = Get-PSCatToolsPlatformValue -Table $document -Name $listName
+        if ($null -eq $listRaw) { continue }
+        $list = ConvertTo-PSCatToolsPlatformList -Value $listRaw
+        if ($null -eq $list) { $problems.Add("$listName must be a list of patterns."); continue }
+        $kept = [System.Collections.Generic.List[string]]::new()
+        for ($i = 0; $i -lt $list.Count; $i++) { if (Test-PSCatToolsPlatformPattern -Pattern $list[$i] -Where ('{0}[{1}]' -f $listName, $i) -Problems $problems) { $kept.Add([string]$list[$i]) } }
+        $patternLists[$listName] = [string[]]$kept.ToArray()
+    }
+    $hints = [ordered]@{ RejectedCommand = ''; RejectedNotes = @() }
+    $hintsRaw = Get-PSCatToolsPlatformValue -Table $document -Name 'Hints'
+    if ($null -ne $hintsRaw) {
+        if ($hintsRaw -isnot [System.Collections.IDictionary]) { $problems.Add('Hints must be a JSON object.') }
+        else {
+            Test-PSCatToolsPlatformKey -Table $hintsRaw -Allowed @('RejectedCommand', 'RejectedNotes') -Where 'Hints' -Problems $problems
+            $rejected = Get-PSCatToolsPlatformValue -Table $hintsRaw -Name 'RejectedCommand'
+            if ($null -ne $rejected) {
+                if (($rejected -isnot [string]) -or [string]::IsNullOrWhiteSpace($rejected) -or ($rejected.Length -gt 600) -or ($rejected -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('Hints.RejectedCommand must be one line of text, at most 600 characters.') }
+                else { $hints['RejectedCommand'] = $rejected }
+            }
+            $notesRaw = Get-PSCatToolsPlatformValue -Table $hintsRaw -Name 'RejectedNotes'
+            if ($null -ne $notesRaw) {
+                $noteList = ConvertTo-PSCatToolsPlatformList -Value $notesRaw
+                if ($null -eq $noteList) { $problems.Add('Hints.RejectedNotes must be a list of { "Pattern": "...", "Text": "..." }.') }
+                else {
+                    $rows = [System.Collections.Generic.List[object]]::new()
+                    for ($i = 0; $i -lt $noteList.Count; $i++) {
+                        $entry = $noteList[$i]
+                        $where = 'Hints.RejectedNotes[{0}]' -f $i
+                        if ($entry -isnot [System.Collections.IDictionary]) { $problems.Add("$where must be a JSON object with Pattern and Text."); continue }
+                        Test-PSCatToolsPlatformKey -Table $entry -Allowed @('Pattern', 'Text') -Where $where -Problems $problems
+                        $noteText = Get-PSCatToolsPlatformValue -Table $entry -Name 'Text'
+                        $patternOk = Test-PSCatToolsPlatformPattern -Pattern (Get-PSCatToolsPlatformValue -Table $entry -Name 'Pattern') -Where "$where.Pattern" -Problems $problems
+                        if (($noteText -isnot [string]) -or [string]::IsNullOrWhiteSpace($noteText) -or ($noteText.Length -gt 400) -or ($noteText -cmatch '[\x00-\x1F\x7F]')) { $problems.Add("$where.Text must be one line of text, at most 400 characters."); continue }
+                        if ($patternOk) { $rows.Add([pscustomobject]@{ Pattern = [string](Get-PSCatToolsPlatformValue -Table $entry -Name 'Pattern'); Text = [string]$noteText }) }
+                    }
+                    $hints['RejectedNotes'] = [object[]]$rows.ToArray()
+                }
+            }
+        }
+    }
+    $reportSummary = Get-PSCatToolsPlatformValue -Table $document -Name 'ReportSummary'
+    if ($null -eq $reportSummary) { $reportSummary = 'None' }
+    elseif (($reportSummary -isnot [string]) -or ($script:PlatformSummaryTypes -cnotcontains $reportSummary)) { $problems.Add("ReportSummary must be one of: $($script:PlatformSummaryTypes -join ', ')."); $reportSummary = 'None' }
+    $audit = Get-PSCatToolsPlatformValue -Table $document -Name 'Audit'
+    if ($null -eq $audit) { $audit = 'None' }
+    elseif (($audit -isnot [string]) -or ($script:PlatformAuditTypes -cnotcontains $audit)) { $problems.Add("Audit must be one of: $($script:PlatformAuditTypes -join ', ')."); $audit = 'None' }
+
+    $record['Definition'] = [ordered]@{
+        SchemaVersion         = $script:PlatformSchemaVersion
+        Name                  = $name
+        DisplayName           = [string]$displayName
+        Hint                  = [string]$hint
+        Defaults              = $defaults
+        Session               = $session
+        Backup                = $backup
+        Reports               = $reports
+        CommandSets           = $commandSets
+        ExtraReadOnlyCommands = $extraCommands
+        AllowAnyShow          = [bool]$allowAnyShow
+        Errors                = $patternLists['Errors']
+        Hints                 = $hints
+        ReportSummary         = [string]$reportSummary
+        Audit                 = [string]$audit
+        Secrets               = $patternLists['Secrets']
+    }
+    return (& $finish)
+}
+
+function Get-PSCatToolsPlatformApproval {
+    <#
+    .SYNOPSIS
+        Reads which of your own platform files were approved, from ApprovedPlatforms in settings.json.
+    .DESCRIPTION
+        Read-only. Returns Approved (platform name, without regard to case, and the SHA-256 hash the file had when it was
+        approved) and Problem ('' when settings.json could be read). A file that cannot be read gives no approval.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([AllowEmptyString()][string]$SettingsPath = '')
+    $approved = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    if ([string]::IsNullOrWhiteSpace($SettingsPath) -or (-not [System.IO.File]::Exists($SettingsPath))) { return [pscustomobject]@{ Approved = $approved; Problem = 'settings.json was not found.' } }
+    try {
+        $document = ConvertFrom-Json -InputObject ([string](Get-Content -LiteralPath $SettingsPath -Raw -Encoding utf8NoBOM -ErrorAction Stop)) -AsHashtable -DateKind String -ErrorAction Stop
+    }
+    catch { return [pscustomobject]@{ Approved = $approved; Problem = "settings.json could not be read: $($_.Exception.Message)" } }
+    if ($document -isnot [System.Collections.IDictionary]) { return [pscustomobject]@{ Approved = $approved; Problem = 'settings.json does not hold a JSON object.' } }
+    $section = $null
+    foreach ($key in @($document.Keys)) { if ([string]$key -ieq 'ApprovedPlatforms') { $section = $document[$key] } }
+    if ($section -is [System.Collections.IDictionary]) {
+        foreach ($key in @($section.Keys)) {
+            $entry = $section[$key]
+            $hash = ''
+            if ($entry -is [System.Collections.IDictionary]) { foreach ($entryKey in @($entry.Keys)) { if ([string]$entryKey -ieq 'Sha256') { $hash = [string]$entry[$entryKey] } } }
+            if ($hash -match '^[0-9A-Fa-f]{64}\z') { $approved[[string]$key] = $hash.ToUpperInvariant() }
+        }
+    }
+    return [pscustomobject]@{ Approved = $approved; Problem = '' }
+}
+
+function Get-PSCatToolsPlatform {
+    <#
+    .SYNOPSIS
+        Lists every platform: the ones that come with the tool and your own, each with its state.
+    .DESCRIPTION
+        Read-only. Reads <ToolRoot>\platforms\*.json (Source Shipped) and <ConfigPath>\platforms.local\*.json (Source
+        Local), checks each file (Read-PSCatToolsPlatformFile) and adds State and Usable:
+          Shipped       the file came with the tool and its form is right
+          Approved      your file, with the hash it had when it was approved in the menu
+          NotApproved   your file, never approved
+          Changed       your file, changed since it was approved: the approval has ended
+          Invalid       the form of the file is not right (Problems says why)
+        Usable is true for Shipped and Approved. A name can be used once: your file cannot take the name of a platform that
+        comes with the tool, and two of your files cannot have names that differ only by case.
+    .PARAMETER Approval
+        Platform name and approved SHA-256 hash. Left out, ApprovedPlatforms is read from <ConfigPath>\settings.json.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory = $true)][string]$ToolRoot,
+        [AllowEmptyString()][string]$ConfigPath = '',
+        [AllowNull()][System.Collections.IDictionary]$Approval = $null
+    )
+    $folders = Get-PSCatToolsPlatformFolder -ToolRoot $ToolRoot -ConfigPath $ConfigPath
+    $approved = $Approval
+    if (($null -eq $approved) -and (-not [string]::IsNullOrWhiteSpace($ConfigPath))) { $approved = (Get-PSCatToolsPlatformApproval -SettingsPath ([System.IO.Path]::Combine($ConfigPath, 'settings.json'))).Approved }
+    $records = [System.Collections.Generic.List[object]]::new()
+    $shippedNames = @{}
+    if ([System.IO.Directory]::Exists([string]$folders.Shipped)) {
+        foreach ($file in @(Get-ChildItem -LiteralPath ([string]$folders.Shipped) -File -Filter '*.json' | Sort-Object -Property Name)) {
+            $record = Read-PSCatToolsPlatformFile -Path $file.FullName -Source 'Shipped'
+            if ($shippedNames.ContainsKey(([string]$record.Name).ToLowerInvariant())) {
+                $record.Valid = $false; $record.Definition = $null
+                $record.Problems = [string[]](@($record.Problems) + @("another file in the same folder has a name that differs only by case ('$($shippedNames[([string]$record.Name).ToLowerInvariant()])')."))
+            }
+            else { $shippedNames[([string]$record.Name).ToLowerInvariant()] = [string]$record.FileName }
+            if ($record.Valid) { $record.State = 'Shipped'; $record.Usable = $true }
+            $records.Add($record)
+        }
+    }
+    $localNames = @{}
+    if ((([string]$folders.Local).Length -gt 0) -and [System.IO.Directory]::Exists([string]$folders.Local)) {
+        foreach ($file in @(Get-ChildItem -LiteralPath ([string]$folders.Local) -File -Filter '*.json' | Sort-Object -Property Name)) {
+            $record = Read-PSCatToolsPlatformFile -Path $file.FullName -Source 'Local'
+            $lower = ([string]$record.Name).ToLowerInvariant()
+            $extra = [System.Collections.Generic.List[string]]::new()
+            if ($shippedNames.ContainsKey($lower)) { $extra.Add("the name '$([string]$record.Name)' belongs to a platform that comes with the tool. A file of your own cannot replace it: give your platform a name of its own.") }
+            if ($localNames.ContainsKey($lower)) { $extra.Add("another of your files has a name that differs only by case ('$($localNames[$lower])'). A name can be used once.") }
+            else { $localNames[$lower] = [string]$record.FileName }
+            if ($extra.Count -gt 0) {
+                $record.Valid = $false; $record.Definition = $null
+                $record.Problems = [string[]](@($record.Problems) + @($extra.ToArray()))
+            }
+            if ($record.Valid) {
+                $record.State = 'NotApproved'
+                $approvedHash = ''
+                if ($null -ne $approved) { foreach ($approvedName in @($approved.Keys)) { if ([string]$approvedName -ieq [string]$record.Name) { $approvedHash = [string]$approved[$approvedName] } } }
+                if ($approvedHash.Length -gt 0) {
+                    if ($approvedHash -ieq [string]$record.Sha256) { $record.State = 'Approved'; $record.Usable = $true }
+                    else { $record.State = 'Changed' }
+                }
+            }
+            $records.Add($record)
+        }
+    }
+    return $records.ToArray()
+}
+
+function Get-PSCatToolsPlatformCommand {
+    <#
+    .SYNOPSIS
+        Every command a platform file lists, with what it is for. This is what an approval shows.
+    .DESCRIPTION
+        Read-only. Role is Paging, Exit, RunningConfig, StartupConfig, Report:<item>, Set:<name> or Extra. A command that
+        stands in several places is listed for each.
+    .PARAMETER Definition
+        The Definition of a record from Get-PSCatToolsPlatform.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param([Parameter(Mandatory = $true)][System.Collections.IDictionary]$Definition)
+    $rows = [System.Collections.Generic.List[object]]::new()
+    $add = { param($Role, $Command, $Optional) if (([string]$Command).Length -gt 0) { $rows.Add([pscustomobject]@{ Role = [string]$Role; Command = [string]$Command; Optional = [bool]$Optional }) } }
+    & $add 'Paging' $Definition['Session']['PagingCommand'] $false
+    & $add 'RunningConfig' $Definition['Backup']['RunningConfig'] $false
+    & $add 'StartupConfig' $Definition['Backup']['StartupConfig'] $false
+    foreach ($item in @($Definition['Reports'].Keys)) { foreach ($entry in @($Definition['Reports'][$item])) { & $add "Report:$item" $entry.Command $entry.Optional } }
+    foreach ($setName in @($Definition['CommandSets'].Keys)) { foreach ($command in @($Definition['CommandSets'][$setName])) { & $add "Set:$setName" $command $false } }
+    foreach ($command in @($Definition['ExtraReadOnlyCommands'])) { & $add 'Extra' $command $false }
+    & $add 'Exit' $Definition['Session']['ExitCommand'] $false
+    return $rows.ToArray()
+}
+
+#endregion Platform plug-ins
+
 Export-ModuleMember -Function Expand-PSCatToolsPath, Test-PSCatToolsUnsetVariable, Get-PSCatToolsTextProblem, Test-PSCatToolsPlaceholder, Resolve-PSCatToolsDataPath, Get-PSCatToolsDataPath,
     ConvertTo-PSCatToolsConfigLine, Test-PSCatToolsPanosConfig, Get-PSCatToolsPanosFileCheck, Get-PSCatToolsSecretStorage, Get-PSCatToolsConfigSecret, Hide-PSCatToolsConfigSecret, Get-PSCatToolsConfigHeader,
-    Compare-PSCatToolsSavedConfig, Get-PSCatToolsConfigFinding, Get-PSCatToolsBackupFolder, Get-PSCatToolsFolderAudit, Get-PSCatToolsFleetAudit, Find-PSCatToolsConfigText
+    Compare-PSCatToolsSavedConfig, Get-PSCatToolsConfigFinding, Get-PSCatToolsBackupFolder, Get-PSCatToolsFolderAudit, Get-PSCatToolsFleetAudit, Find-PSCatToolsConfigText,
+    Get-PSCatToolsConfigPromptPattern, Get-PSCatToolsReportItem, Get-PSCatToolsPlatformFolder, Split-PSCatToolsPromptPattern, Get-PSCatToolsPromptRegexText, Read-PSCatToolsPlatformFile,
+    Get-PSCatToolsPlatformApproval, Get-PSCatToolsPlatform, Get-PSCatToolsPlatformCommand

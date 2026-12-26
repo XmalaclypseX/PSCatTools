@@ -1,0 +1,327 @@
+# PSCatTools platform plug-in tests (Pester). Run them with tests/Invoke-PSCatToolsChecks.ps1.
+# A platform is one JSON file. These tests cover the loader in PSCatTools.Common.psm1: what a file may hold, what makes it
+# invalid, the state of a file (shipped, approved, not approved, changed, invalid) and the rule that a name is used once.
+# Nothing here contacts a device; every file is written into the Pester test drive. All values are made up.
+
+BeforeAll {
+    Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
+    Set-StrictMode -Version Latest
+
+    function New-ExampleDefinition {
+        # The example of the design plan, as an ordered table that a test can change before it is written.
+        return [ordered]@{
+            SchemaVersion         = 1
+            Name                  = 'Example.OS'
+            DisplayName           = 'Example firewall'
+            Hint                  = "Run 'show version'; the first line says Example OS"
+            Defaults              = [ordered]@{ CredentialSecretName = 'Example-Cred'; Group = 'Firewalls' }
+            Session               = [ordered]@{
+                PromptPattern           = '(?<host>[\w.\-]+)>'
+                ConfigModePromptPattern = '[\w.\-]+#'
+                PagingCommand           = 'terminal length 0'
+                ExitCommand             = 'exit'
+                SamplePrompts           = @('fw01>')
+                SampleConfigPrompts     = @('fw01#')
+            }
+            Backup                = [ordered]@{
+                RunningConfig = 'show running-config'
+                Complete      = [ordered]@{ Type = 'LastLine'; Value = 'end' }
+                RequiredLines = @('^hostname\s')
+                IgnoreInDiff  = @('^! Generated at')
+            }
+            Reports               = [ordered]@{
+                Version   = @([ordered]@{ Command = 'show version' })
+                Neighbors = @([ordered]@{ Command = 'show lldp neighbors'; Optional = $true })
+            }
+            ExtraReadOnlyCommands = @()
+            Errors                = @('^% Invalid')
+            Secrets               = @()
+        }
+    }
+
+    function New-PlatformRoot {
+        # A tool folder and a settings folder of their own, both empty.
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $tool = Join-Path $root 'tool'
+        $config = Join-Path $root 'config'
+        foreach ($folder in @((Join-Path $tool 'platforms'), (Join-Path $config 'platforms.local'))) { [void][System.IO.Directory]::CreateDirectory($folder) }
+        return [pscustomobject]@{ Tool = $tool; Config = $config; Shipped = (Join-Path $tool 'platforms'); Local = (Join-Path $config 'platforms.local') }
+    }
+
+    function Write-PlatformFile {
+        # Writes a definition (or raw text) as <Name>.json into a folder and returns the path.
+        param([Parameter(Mandatory = $true)][string]$Folder, [string]$FileName = 'Example.OS.json', $Definition = $null, [string]$Text = '')
+        $path = Join-Path $Folder $FileName
+        if ($null -ne $Definition) { $Text = ConvertTo-Json -InputObject $Definition -Depth 8 }
+        [System.IO.File]::WriteAllText($path, $Text, [System.Text.UTF8Encoding]::new($false))
+        return $path
+    }
+
+    function Read-Changed {
+        # The example with one change, read as a file of your own. The change is a script block that gets the definition.
+        param([Parameter(Mandatory = $true)][scriptblock]$Change, [string]$Source = 'Local', [string]$FileName = 'Example.OS.json')
+        $definition = New-ExampleDefinition
+        & $Change $definition
+        $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void][System.IO.Directory]::CreateDirectory($folder)
+        return (Read-PSCatToolsPlatformFile -Path (Write-PlatformFile -Folder $folder -FileName $FileName -Definition $definition) -Source $Source)
+    }
+}
+
+Describe 'a platform file: what it holds' {
+    It 'reads the example of the design plan' {
+        $record = Read-Changed -Change { }
+        $record.Problems | Should -BeNullOrEmpty
+        $record.Valid | Should -BeTrue
+        $record.Name | Should -BeExactly 'Example.OS'
+        $record.Sha256 | Should -Match '^[0-9A-F]{64}\z'
+        $definition = $record.Definition
+        $definition['DisplayName'] | Should -Be 'Example firewall'
+        $definition['Defaults']['CredentialSecretName'] | Should -Be 'Example-Cred'
+        $definition['Session']['PagingCommand'] | Should -Be 'terminal length 0'
+        $definition['Session']['SupportsEnable'] | Should -BeFalse
+        $definition['Backup']['StartupConfig'] | Should -Be ''
+        $definition['Backup']['Complete']['Type'] | Should -Be 'LastLine'
+        $definition['Backup']['RequiredLines'] | Should -Be @('^hostname\s')
+        @($definition['Reports'].Keys) | Should -Be @('Version', 'Neighbors')
+        $definition['Reports']['Neighbors'][0].Optional | Should -BeTrue
+        $definition['AllowAnyShow'] | Should -BeFalse
+        $definition['ReportSummary'] | Should -Be 'None'
+        $definition['Audit'] | Should -Be 'None'
+    }
+    It 'says that an Optional mark is read and not acted on yet' {
+        (Read-Changed -Change { }).Notes -join ' ' | Should -Match 'marked Optional.*does not act on it yet'
+    }
+    It 'says what AllowAnyShow means when a file of your own asks for it' {
+        (Read-Changed -Change { param($d) $d['AllowAnyShow'] = $true }).Notes -join ' ' | Should -Match "every 'show \.\.\.' command"
+    }
+    It 'lists every command of the file with what it is for' {
+        $record = Read-Changed -Change { param($d) $d['CommandSets'] = [ordered]@{ Health = @('show clock', 'show version') }; $d['ExtraReadOnlyCommands'] = @('get system status'); $d['Backup']['StartupConfig'] = 'show startup-config' }
+        $record.Problems | Should -BeNullOrEmpty
+        $rows = @(Get-PSCatToolsPlatformCommand -Definition $record.Definition | ForEach-Object { '{0}={1}' -f $_.Role, $_.Command })
+        $rows | Should -Be @('Paging=terminal length 0', 'RunningConfig=show running-config', 'StartupConfig=show startup-config', 'Report:Version=show version', 'Report:Neighbors=show lldp neighbors',
+            'Set:Health=show clock', 'Set:Health=show version', 'Extra=get system status', 'Exit=exit')
+    }
+    It 'takes keys that start with an underscore as comments' {
+        $record = Read-Changed -Change { param($d) $d['_comment'] = 'made for the lab'; $d['Session']['_why'] = 'the prompt ends in >' }
+        $record.Valid | Should -BeTrue
+    }
+    It 'accepts the three ways to recognise a complete configuration' {
+        (Read-Changed -Change { param($d) $d['Backup']['Complete'] = [ordered]@{ Type = 'BraceBlock'; Value = 'config {' } }).Valid | Should -BeTrue
+        (Read-Changed -Change { param($d) $d['Backup']['Complete'] = [ordered]@{ Type = 'BraceBlock' } }).Valid | Should -BeTrue
+        (Read-Changed -Change { param($d) $d['Backup']['Complete'] = [ordered]@{ Type = 'SizeOnly' } }).Valid | Should -BeTrue
+    }
+}
+
+Describe 'a platform file: what makes it invalid' {
+    It 'refuses <Case>' -ForEach @(
+        @{ Case = 'an unknown key at the top'; Change = { param($d) $d['Scripts'] = @('x.ps1') }; Expected = "*unknown key 'Scripts'*" }
+        @{ Case = 'a misspelled key in Session'; Change = { param($d) $d['Session']['PagingComand'] = 'terminal length 0' }; Expected = "*Session has an unknown key 'PagingComand'*" }
+        @{ Case = 'an unknown key in a report entry'; Change = { param($d) $d['Reports']['Version'] = @([ordered]@{ Command = 'show version'; Pattern = '.*' }) }; Expected = "*Reports.Version``[0``] has an unknown key 'Pattern'*" }
+        @{ Case = 'another schema version'; Change = { param($d) $d['SchemaVersion'] = 2 }; Expected = '*reads SchemaVersion 1 only*' }
+        @{ Case = 'a schema version that is text'; Change = { param($d) $d['SchemaVersion'] = '1' }; Expected = '*SchemaVersion is required and must be the whole number 1*' }
+        @{ Case = 'a name that is not the file name'; Change = { param($d) $d['Name'] = 'Other.OS' }; Expected = "*Name is 'Other.OS' but the file is called 'Example.OS.json'*" }
+        @{ Case = 'a name in another letter case than the file name'; Change = { param($d) $d['Name'] = 'example.os' }; Expected = "*letter for letter*" }
+        @{ Case = 'no display name'; Change = { param($d) $d.Remove('DisplayName') }; Expected = '*DisplayName is required*' }
+        @{ Case = 'no Session'; Change = { param($d) $d.Remove('Session') }; Expected = '*Session is required*' }
+        @{ Case = 'no Backup'; Change = { param($d) $d.Remove('Backup') }; Expected = '*Backup is required*' }
+        @{ Case = 'a prompt pattern without a host group'; Change = { param($d) $d['Session']['PromptPattern'] = '[\w.\-]+>' }; Expected = '*has no (?<host>...) group*' }
+        @{ Case = 'a prompt pattern with two host groups'; Change = { param($d) $d['Session']['PromptPattern'] = '(?<host>\w+)@(?<host>\w+)>' }; Expected = '*more than one (?<host>...) group*' }
+        @{ Case = 'a prompt pattern that is not a regular expression'; Change = { param($d) $d['Session']['PromptPattern'] = '(?<host>[\w+>' }; Expected = '*Session.PromptPattern is not a valid regular expression*' }
+        @{ Case = 'a sample prompt the pattern does not find'; Change = { param($d) $d['Session']['SamplePrompts'] = @('fw01$') }; Expected = "*does not find the sample prompt 'fw01``$'*" }
+        @{ Case = 'a sample prompt that sets off the configuration alarm'; Change = { param($d) $d['Session']['PromptPattern'] = '(?<host>[\w.\-]+)[>#]'; $d['Session']['SamplePrompts'] = @('fw01#') }; Expected = "*sets off the configuration-mode alarm*" }
+        @{ Case = 'a sample configuration prompt the alarm does not catch'; Change = { param($d) $d['Session']['SampleConfigPrompts'] = @('fw01(edit)%') }; Expected = "*does not catch the sample prompt 'fw01(edit)%'*" }
+        @{ Case = 'a configuration pattern without a sample for it'; Change = { param($d) $d['Session'].Remove('SampleConfigPrompts') }; Expected = '*SampleConfigPrompts is required when Session.ConfigModePromptPattern is given*' }
+        @{ Case = 'no sample prompt'; Change = { param($d) $d['Session']['SamplePrompts'] = @() }; Expected = '*SamplePrompts is required*' }
+        @{ Case = 'an exit command that is not exit or logout'; Change = { param($d) $d['Session']['ExitCommand'] = 'quit' }; Expected = "*ExitCommand is required and must be 'exit' or 'logout'*" }
+        @{ Case = 'enable in a file of your own'; Change = { param($d) $d['Session']['SupportsEnable'] = $true }; Expected = '*a file of your own cannot switch it on*' }
+        @{ Case = 'a command with a line break'; Change = { param($d) $d['Backup']['RunningConfig'] = "show running-config`nreload" }; Expected = '*Backup.RunningConfig holds a line break*' }
+        @{ Case = 'a command with a space at its end'; Change = { param($d) $d['Reports']['Version'] = @([ordered]@{ Command = 'show version ' }) }; Expected = '*Reports.Version`[0`].Command starts or ends with a space*' }
+        @{ Case = 'a command of more than 512 characters'; Change = { param($d) $d['CommandSets'] = [ordered]@{ Health = @('show ' + ('a' * 520)) } }; Expected = '*CommandSets.Health`[0`] is longer than 512 characters*' }
+        @{ Case = 'a command that is not text'; Change = { param($d) $d['CommandSets'] = [ordered]@{ Health = @(42) } }; Expected = '*CommandSets.Health`[0`] must be text*' }
+        @{ Case = 'an empty command set'; Change = { param($d) $d['CommandSets'] = [ordered]@{ Health = @() } }; Expected = '*CommandSets.Health must be a list with at least one command*' }
+        @{ Case = 'a show command among the extra commands'; Change = { param($d) $d['ExtraReadOnlyCommands'] = @('show tech-support') }; Expected = "*ExtraReadOnlyCommands``[0``] is a show command*" }
+        @{ Case = 'an extra command with a pipe'; Change = { param($d) $d['ExtraReadOnlyCommands'] = @('get system status | grep x') }; Expected = "*no pipe and no wildcard*" }
+        @{ Case = 'an extra command with a wildcard'; Change = { param($d) $d['ExtraReadOnlyCommands'] = @('get *') }; Expected = "*no pipe and no wildcard*" }
+        @{ Case = 'a report item the tool does not have'; Change = { param($d) $d['Reports']['Vlans'] = @([ordered]@{ Command = 'show vlan' }) }; Expected = "*Reports has an unknown key 'Vlans'*" }
+        @{ Case = 'a report item without a command'; Change = { param($d) $d['Reports']['Version'] = @() }; Expected = '*Reports.Version must be a list with at least one entry*' }
+        @{ Case = 'a report entry that is only text'; Change = { param($d) $d['Reports']['Version'] = @('show version') }; Expected = '*Reports.Version`[0`] must be a JSON object*' }
+        @{ Case = 'an Optional mark that is text'; Change = { param($d) $d['Reports']['Version'] = @([ordered]@{ Command = 'show version'; Optional = 'yes' }) }; Expected = '*Optional must be true or false*' }
+        @{ Case = 'an unknown way to recognise a complete configuration'; Change = { param($d) $d['Backup']['Complete'] = [ordered]@{ Type = 'Regex'; Value = '.*' } }; Expected = '*Backup.Complete.Type must be one of: LastLine, BraceBlock, SizeOnly*' }
+        @{ Case = 'LastLine without the line'; Change = { param($d) $d['Backup']['Complete'] = [ordered]@{ Type = 'LastLine' } }; Expected = '*Value is required for the type LastLine*' }
+        @{ Case = 'SizeOnly with a value'; Change = { param($d) $d['Backup']['Complete'] = [ordered]@{ Type = 'SizeOnly'; Value = 'end' } }; Expected = '*not used with the type SizeOnly*' }
+        @{ Case = 'an error pattern that is not a regular expression'; Change = { param($d) $d['Errors'] = @('^% Invalid', '([') }; Expected = '*Errors`[1`] is not a valid regular expression*' }
+        @{ Case = 'an empty pattern'; Change = { param($d) $d['Backup']['IgnoreInDiff'] = @('') }; Expected = '*Backup.IgnoreInDiff`[0`] is empty*' }
+        @{ Case = 'AllowAnyShow that is text'; Change = { param($d) $d['AllowAnyShow'] = 'true' }; Expected = '*AllowAnyShow must be true or false*' }
+        @{ Case = 'an unknown report summary'; Change = { param($d) $d['ReportSummary'] = 'Juniper' }; Expected = '*ReportSummary must be one of: None, Cisco*' }
+        @{ Case = 'an unknown audit'; Change = { param($d) $d['Audit'] = 'All' }; Expected = '*Audit must be one of: None, Cisco, PanosFile*' }
+        @{ Case = 'a default login name with a space'; Change = { param($d) $d['Defaults']['CredentialSecretName'] = 'my login' }; Expected = '*Defaults.CredentialSecretName must be a plain name*' }
+        @{ Case = 'a hint for a rejected command that holds a line break'; Change = { param($d) $d['Hints'] = [ordered]@{ RejectedCommand = "line one`nline two" } }; Expected = '*Hints.RejectedCommand must be one line*' }
+    ) {
+        $record = Read-Changed -Change $Change
+        $record.Valid | Should -BeFalse
+        $record.Definition | Should -BeNullOrEmpty
+        ($record.Problems -join "`n") | Should -BeLike $Expected
+    }
+    It 'refuses a key that is written in another letter case, and a key that stands twice in two cases' {
+        $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void][System.IO.Directory]::CreateDirectory($folder)
+        $json = ConvertTo-Json -InputObject (New-ExampleDefinition) -Depth 8
+        $lower = Read-PSCatToolsPlatformFile -Path (Write-PlatformFile -Folder $folder -Text $json.Replace('"Session"', '"session"')) -Source 'Local'
+        ($lower.Problems -join "`n") | Should -BeLike "*unknown key 'session'*"
+        $twice = Read-PSCatToolsPlatformFile -Path (Write-PlatformFile -Folder $folder -Text $json.Replace('"Hint"', '"errors": [], "Hint"')) -Source 'Local'
+        $twice.Valid | Should -BeFalse
+        ($twice.Problems -join "`n") | Should -BeLike "*unknown key 'errors'*"
+    }
+    It 'refuses a pattern that takes very long, and does so within seconds (<Where>)' -ForEach @(
+        @{ Where = 'Errors'; Change = { param($d) $d['Errors'] = @('^(\w+\s?)+$') } }
+        @{ Where = 'Backup.IgnoreInDiff'; Change = { param($d) $d['Backup']['IgnoreInDiff'] = @('^(a+)+$') } }
+        @{ Where = 'Secrets'; Change = { param($d) $d['Secrets'] = @('^(\d+)+$') } }
+        @{ Where = 'Session.ConfigModePromptPattern'; Change = { param($d) $d['Session']['ConfigModePromptPattern'] = '(?:(a+)+$)|[\w.\-]+#' } }
+    ) {
+        $watch = [System.Diagnostics.Stopwatch]::StartNew()
+        $record = Read-Changed -Change $Change
+        $watch.Elapsed.TotalSeconds | Should -BeLessThan 20
+        $record.Valid | Should -BeFalse
+        ($record.Problems -join "`n") | Should -Match 'took longer than 2 seconds'
+    }
+    It 'refuses a file that is not JSON, that is too large, or that was saved as ANSI' {
+        $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void][System.IO.Directory]::CreateDirectory($folder)
+        (Read-PSCatToolsPlatformFile -Path (Write-PlatformFile -Folder $folder -Text '{ "SchemaVersion": 1, ') -Source 'Local').Problems -join ' ' | Should -Match 'not valid JSON'
+        (Read-PSCatToolsPlatformFile -Path (Write-PlatformFile -Folder $folder -Text '[1, 2]') -Source 'Local').Problems -join ' ' | Should -Match 'top-level value must be a JSON object'
+        (Read-PSCatToolsPlatformFile -Path (Write-PlatformFile -Folder $folder -Text ('{ "_pad": "' + ('x' * 300000) + '" }')) -Source 'Local').Problems -join ' ' | Should -Match 'larger than 262144 bytes'
+        $ansi = Join-Path $folder 'Ansi.OS.json'
+        [System.IO.File]::WriteAllBytes($ansi, [byte[]](0x7B, 0x22, 0x4E, 0x61, 0x6D, 0x65, 0x22, 0x3A, 0x22, 0xE9, 0x22, 0x7D))
+        (Read-PSCatToolsPlatformFile -Path $ansi -Source 'Local').Problems -join ' ' | Should -Match 'probably saved as ANSI'
+        (Read-PSCatToolsPlatformFile -Path (Join-Path $folder 'Missing.OS.json') -Source 'Local').Problems -join ' ' | Should -Match 'was not found'
+    }
+    It 'refuses a file whose name is not a plain platform name' {
+        $record = Read-Changed -Change { param($d) $d['Name'] = 'my platform' } -FileName 'my platform.json'
+        ($record.Problems -join ' ') | Should -Match "is not '<platform name>\.json' with a plain name"
+    }
+    It 'lets a platform that comes with the tool use enable' {
+        (Read-Changed -Change { param($d) $d['Session']['SupportsEnable'] = $true } -Source 'Shipped').Valid | Should -BeTrue
+    }
+}
+
+Describe 'the prompt pattern and the host name' {
+    It 'cuts a pattern at its host group (<Pattern>)' -ForEach @(
+        @{ Pattern = '(?<host>[\w.\-]+)>'; Prefix = ''; Group = '(?<host>[\w.\-]+)'; Suffix = '>' }
+        @{ Pattern = '(?:[\w.\-\\@]+@)?(?<host>[\w.\-]+)(?:\([^\)\r\n]*\))?[>#]'; Prefix = '(?:[\w.\-\\@]+@)?'; Group = '(?<host>[\w.\-]+)'; Suffix = '(?:\([^\)\r\n]*\))?[>#]' }
+        @{ Pattern = '<(?<host>[^>()]+)>'; Prefix = '<'; Group = '(?<host>[^>()]+)'; Suffix = '>' }
+        @{ Pattern = '(?<host>(?:sw|fw)\d+\)?[)]x)#'; Prefix = ''; Group = '(?<host>(?:sw|fw)\d+\)?[)]x)'; Suffix = '#' }
+        @{ Pattern = '(?<host>[]a-z)]+)\$'; Prefix = ''; Group = '(?<host>[]a-z)]+)'; Suffix = '\$' }
+    ) {
+        $cut = Split-PSCatToolsPromptPattern -Pattern $Pattern
+        $cut.Problem | Should -Be ''
+        $cut.Prefix | Should -BeExactly $Prefix
+        $cut.Group | Should -BeExactly $Group
+        $cut.Suffix | Should -BeExactly $Suffix
+    }
+    It 'says why a pattern cannot be cut' {
+        (Split-PSCatToolsPromptPattern -Pattern '\w+>').Problem | Should -Match 'has no'
+        (Split-PSCatToolsPromptPattern -Pattern '(?<host>\w+').Problem | Should -Match 'not closed'
+        (Split-PSCatToolsPromptPattern -Pattern '').Problem | Should -Match 'has no'
+    }
+    It 'waits for any prompt of the platform, or for the prompt of one host' {
+        $cut = Split-PSCatToolsPromptPattern -Pattern '(?:[\w.\-\\@]+@)?(?<host>[\w.\-]+)(?:\([^\)\r\n]*\))?[>#]'
+        $any = [regex]::new((Get-PSCatToolsPromptRegexText -Prefix $cut.Prefix -Group $cut.Group -Suffix $cut.Suffix))
+        $one = [regex]::new((Get-PSCatToolsPromptRegexText -Prefix $cut.Prefix -Group $cut.Group -Suffix $cut.Suffix -Hostname 'fw.lab-1'))
+        foreach ($text in "some output`nadmin@fw.lab-1> ", 'admin@fw.lab-1(active)>', "x`nfw.lab-1#`n") { $any.IsMatch($text) | Should -BeTrue -Because $text; $one.IsMatch($text) | Should -BeTrue -Because $text }
+        $any.Match('admin@fw.lab-1> ').Groups['host'].Value | Should -Be 'fw.lab-1'
+        $one.IsMatch('admin@fwXlab-1>') | Should -BeFalse -Because 'the host name is fixed text: its dot is a dot'
+        $one.IsMatch('admin@other>') | Should -BeFalse
+        $any.IsMatch('admin@other>') | Should -BeTrue
+        $any.IsMatch("admin@fw.lab-1> show clock") | Should -BeFalse -Because 'the prompt has to be the end of the text'
+    }
+}
+
+Describe 'the list of platforms and the state of each file' {
+    BeforeEach {
+        $script:Root = New-PlatformRoot
+        $shipped = New-ExampleDefinition
+        $shipped['Name'] = 'Shipped.OS'
+        [void](Write-PlatformFile -Folder $Root.Shipped -FileName 'Shipped.OS.json' -Definition $shipped)
+        $script:LocalPath = Write-PlatformFile -Folder $Root.Local -Definition (New-ExampleDefinition)
+        function Set-Approval { param([string]$Hash) [System.IO.File]::WriteAllText((Join-Path $Root.Config 'settings.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ SecretVaultName = 'V'; ApprovedPlatforms = [ordered]@{ 'Example.OS' = [ordered]@{ Sha256 = $Hash; ApprovedUtc = '2026-12-26T00:00:00Z' } } }))) }
+    }
+    It 'lists a shipped platform as usable and a file of your own as not approved' {
+        $all = @(Get-PSCatToolsPlatform -ToolRoot $Root.Tool -ConfigPath $Root.Config)
+        @($all | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Name, $_.Source, $_.State, $_.Usable }) | Should -Be @('Shipped.OS|Shipped|Shipped|True', 'Example.OS|Local|NotApproved|False')
+    }
+    It 'takes a file of your own as approved when settings.json holds its hash, in either letter case' {
+        $hash = (Get-FileHash -LiteralPath $LocalPath -Algorithm SHA256).Hash
+        Set-Approval -Hash $hash.ToLowerInvariant()
+        $record = @(Get-PSCatToolsPlatform -ToolRoot $Root.Tool -ConfigPath $Root.Config | Where-Object Name -eq 'Example.OS')[0]
+        $record.State | Should -Be 'Approved'
+        $record.Usable | Should -BeTrue
+        $record.Sha256 | Should -Be $hash
+    }
+    It 'ends the approval when the file changes afterwards, even by one character' {
+        Set-Approval -Hash (Get-FileHash -LiteralPath $LocalPath -Algorithm SHA256).Hash
+        [System.IO.File]::AppendAllText($LocalPath, ' ')
+        $record = @(Get-PSCatToolsPlatform -ToolRoot $Root.Tool -ConfigPath $Root.Config | Where-Object Name -eq 'Example.OS')[0]
+        $record.Valid | Should -BeTrue
+        $record.State | Should -Be 'Changed'
+        $record.Usable | Should -BeFalse
+    }
+    It 'does not let an approval make an invalid file usable' {
+        $broken = New-ExampleDefinition
+        $broken['Session']['ExitCommand'] = 'reload'
+        [void](Write-PlatformFile -Folder $Root.Local -Definition $broken)
+        Set-Approval -Hash (Get-FileHash -LiteralPath $LocalPath -Algorithm SHA256).Hash
+        $record = @(Get-PSCatToolsPlatform -ToolRoot $Root.Tool -ConfigPath $Root.Config | Where-Object Name -eq 'Example.OS')[0]
+        $record.State | Should -Be 'Invalid'
+        $record.Usable | Should -BeFalse
+    }
+    It 'does not let a file of your own take the name of a platform that comes with the tool' {
+        $copy = New-ExampleDefinition
+        $copy['Name'] = 'Shipped.OS'
+        $copy['Backup']['RunningConfig'] = 'show everything'
+        [void](Write-PlatformFile -Folder $Root.Local -FileName 'Shipped.OS.json' -Definition $copy)
+        $all = @(Get-PSCatToolsPlatform -ToolRoot $Root.Tool -ConfigPath $Root.Config | Where-Object Name -eq 'Shipped.OS')
+        $all.Count | Should -Be 2
+        @($all | Where-Object Source -eq 'Shipped')[0].Usable | Should -BeTrue
+        @($all | Where-Object Source -eq 'Shipped')[0].Definition['Backup']['RunningConfig'] | Should -Be 'show running-config'
+        $mine = @($all | Where-Object Source -eq 'Local')[0]
+        $mine.State | Should -Be 'Invalid'
+        ($mine.Problems -join ' ') | Should -Match 'belongs to a platform that comes with the tool'
+    }
+    It 'refuses the second of two files whose names differ only by case' -Skip:$IsWindows {
+        $twin = New-ExampleDefinition
+        $twin['Name'] = 'example.os'
+        [void](Write-PlatformFile -Folder $Root.Local -FileName 'example.os.json' -Definition $twin)
+        $states = @(Get-PSCatToolsPlatform -ToolRoot $Root.Tool -ConfigPath $Root.Config | Where-Object Source -eq 'Local' | ForEach-Object { $_.State })
+        @($states | Where-Object { $_ -eq 'Invalid' }).Count | Should -Be 1
+    }
+    It 'works without a folder for your own files, and without a settings folder' {
+        [System.IO.Directory]::Delete($Root.Local, $true)
+        @(Get-PSCatToolsPlatform -ToolRoot $Root.Tool -ConfigPath $Root.Config).Count | Should -Be 1
+        @(Get-PSCatToolsPlatform -ToolRoot $Root.Tool).Count | Should -Be 1
+    }
+    It 'gives no approval when settings.json cannot be read' {
+        [System.IO.File]::WriteAllText((Join-Path $Root.Config 'settings.json'), '{ not json')
+        (Get-PSCatToolsPlatformApproval -SettingsPath (Join-Path $Root.Config 'settings.json')).Problem | Should -Match 'could not be read'
+        @(Get-PSCatToolsPlatform -ToolRoot $Root.Tool -ConfigPath $Root.Config | Where-Object Name -eq 'Example.OS')[0].State | Should -Be 'NotApproved'
+    }
+    It 'changes nothing on disk' {
+        $before = @(Get-ChildItem -LiteralPath (Split-Path $Root.Tool) -Recurse -File | ForEach-Object { '{0}|{1}' -f $_.FullName, (Get-FileHash -LiteralPath $_.FullName).Hash })
+        [void](Get-PSCatToolsPlatform -ToolRoot $Root.Tool -ConfigPath $Root.Config)
+        @(Get-ChildItem -LiteralPath (Split-Path $Root.Tool) -Recurse -File | ForEach-Object { '{0}|{1}' -f $_.FullName, (Get-FileHash -LiteralPath $_.FullName).Hash }) | Should -Be $before
+    }
+}
+
+Describe 'values the loader shares with the tool' {
+    BeforeAll { $script:ToolText = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/Invoke-PSCatToolsReadOnly.ps1')) }
+    It 'has the report items the tool has' {
+        $match = [regex]::Match($ToolText, "KnownReportItems\s+= @\(([^)]*)\)")
+        $match.Success | Should -BeTrue
+        @($match.Groups[1].Value -split ',' | ForEach-Object { $_.Trim().Trim("'") }) | Should -Be @(Get-PSCatToolsReportItem)
+    }
+    It 'has the built-in configuration-mode pattern that the sample settings and the tool''s defaults have' {
+        $pattern = Get-PSCatToolsConfigPromptPattern
+        (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../src/settings.json') -Raw | ConvertFrom-Json).Security.ConfigModePromptPattern | Should -BeExactly $pattern
+        $ToolText.Contains("ConfigModePromptPattern          = '$pattern'") | Should -BeTrue
+    }
+}
