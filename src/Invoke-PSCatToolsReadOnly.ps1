@@ -1461,26 +1461,18 @@ function Get-ReadOnlyPolicyData {
             # an operational-mode command of PAN-OS that switches paging off for this CLI session; it does not touch the firewall's configuration
             'set cli pager off' = 'Exact PAN-OS session command: paging off for this CLI session.'
         }
-        # A platform file can list exact commands that do not start with 'show' (ExtraReadOnlyCommands). The verb denylist
-        # above applies to them as to every command. On top of it, such a command is read word by word; a token is also split
-        # at '/', '-' and '_', so that '/system/reset-configuration' is read as system, reset, configuration.
-        # DeniedExtraFirstWords: what the command may not start with - words that change a device, raise the privilege level,
-        # leave the device, reach another host or belong to the session. Refused as the whole word, as any abbreviation of it
-        # from two letters up ('sav', 'rese', 'sys'), and as the start of a longer word when the denied word has four letters
-        # or more ('rebootnow'). A first word of one letter is refused as well.
-        DeniedExtraFirstWords   = @(
-            'enable', 'disable', 'configure', 'unconfigure', 'system', 'super', 'sudo', 'su', 'shell', 'sh', 'exec', 'execute', 'run', 'start', 'stop',
-            'restart', 'reset', 'reboot', 'reload', 'shutdown', 'halt', 'poweroff', 'kill', 'delete', 'erase', 'format', 'wipe', 'zeroize', 'purge', 'clear',
-            'commit', 'rollback', 'revert', 'load', 'save', 'write', 'restore', 'import', 'export', 'upload', 'download', 'upgrade', 'downgrade', 'update',
-            'patch', 'install', 'uninstall', 'set', 'unset', 'undo', 'add', 'remove', 'rm', 'mkdir', 'rmdir', 'mv', 'move', 'rename', 'copy', 'edit', 'create',
-            'new', 'override', 'apply', 'activate', 'deactivate', 'push', 'scp', 'sftp', 'tftp', 'ftp', 'ssh', 'telnet', 'rlogin', 'connect', 'ping',
-            'traceroute', 'tracert', 'test', 'send', 'mail', 'login', 'logout', 'exit', 'quit', 'end', 'terminal', 'factory', 'sync', 'debug', 'request', 'no'
-        )
-        # DeniedExtraAnyWords: what the command may not hold anywhere. Refused as the whole word, as an abbreviation from four
-        # letters up, and as the start of a longer word when the denied word has five letters or more.
+        # A platform file can list exact commands that do not start with 'show' (ExtraReadOnlyCommands), for a device whose
+        # read commands start with another word. Default deny, as for everything else here: such a command must START with
+        # one of the read verbs in ExtraLeadingWords (exactly that word, in lower case). The list is part of the tool; a new
+        # verb needs a release, because the tool cannot judge a verb it does not know. The verb denylist above applies to
+        # these commands as to every command.
+        ExtraLeadingWords       = @('display', 'get', 'list')
+        # On top of that, no word of an extra command may be one of DeniedExtraAnyWords. The command is split at every
+        # character that is not a letter or a digit ('reset-reason' is read as reset, reason). Refused: the whole word, an
+        # abbreviation of it from four letters up, and a longer word that starts with it when it has five letters or more.
         DeniedExtraAnyWords     = @(
-            'reboot', 'reload', 'reset', 'restart', 'shutdown', 'halt', 'poweroff', 'kill', 'delete', 'erase', 'format', 'wipe', 'zeroize', 'purge',
-            'commit', 'rollback', 'write', 'save', 'upgrade', 'downgrade', 'install', 'uninstall', 'factory', 'clear'
+            'reboot', 'reload', 'reset', 'restart', 'shutdown', 'halt', 'poweroff', 'kill', 'delete', 'erase', 'format', 'wipe', 'zeroize', 'zeroise', 'purge',
+            'commit', 'rollback', 'write', 'save', 'upgrade', 'downgrade', 'install', 'uninstall', 'factory', 'clear', 'execute', 'switchover'
         )
     }
 }
@@ -1727,25 +1719,19 @@ function Test-ReadOnlyCommand {
     # An exact command that the platform file lists (ExtraReadOnlyCommands). It got this far, so no blocking rule above fired;
     # it is refused all the same when its first word changes a device, leaves it or belongs to the session.
     if ($ruleExact -ccontains $text) {
-        $extraWords = [string[]]@($text.ToLowerInvariant() -split '[\s/_\-]+' | Where-Object { $_.Length -gt 0 })
+        $leadingWord = [regex]::Match($text, '^\S+').Value
+        if (@($policy.ExtraLeadingWords) -cnotcontains $leadingWord) {
+            return (New-PolicyVerdict -Allowed $false -Rule 'ExtraVerbNotKnown' -Reason "The platform file of '$ruleName' lists this command, but an extra command must start with one of the read verbs the tool knows ($(@($policy.ExtraLeadingWords) -join ', '); lower case). A device whose read commands start with another word needs a release of the tool." -Command $text)
+        }
         $deniedWord = ''
-        if ($extraWords.Count -eq 0) { $deniedWord = $text }
-        else {
-            $firstWord = $extraWords[0]
-            if ($firstWord.Length -lt 2) { $deniedWord = $firstWord }
-            foreach ($word in @($policy.DeniedExtraFirstWords)) {
-                if ($deniedWord.Length -gt 0) { break }
-                if (($firstWord -ceq $word) -or $word.StartsWith($firstWord, [System.StringComparison]::Ordinal) -or (($word.Length -ge 4) -and $firstWord.StartsWith($word, [System.StringComparison]::Ordinal))) { $deniedWord = $firstWord }
-            }
-            foreach ($part in $extraWords) {
-                if ($deniedWord.Length -gt 0) { break }
-                foreach ($word in @($policy.DeniedExtraAnyWords)) {
-                    if (($part -ceq $word) -or (($part.Length -ge 4) -and $word.StartsWith($part, [System.StringComparison]::Ordinal)) -or (($word.Length -ge 5) -and $part.StartsWith($word, [System.StringComparison]::Ordinal))) { $deniedWord = $part; break }
-                }
+        foreach ($part in [string[]]@($text.ToLowerInvariant() -split '[^a-z0-9]+' | Where-Object { $_.Length -gt 0 })) {
+            if ($deniedWord.Length -gt 0) { break }
+            foreach ($word in @($policy.DeniedExtraAnyWords)) {
+                if (($part -ceq $word) -or (($part.Length -ge 4) -and $word.StartsWith($part, [System.StringComparison]::Ordinal)) -or (($word.Length -ge 5) -and $part.StartsWith($word, [System.StringComparison]::Ordinal))) { $deniedWord = $part; break }
             }
         }
         if ($deniedWord.Length -gt 0) {
-            return (New-PolicyVerdict -Allowed $false -Rule 'DeniedExtraVerb' -Reason "The platform file of '$ruleName' lists this command, but its word '$deniedWord' is one the tool never sends in an extra command (it changes a device, raises the privilege level, leaves the device, reaches another host or belongs to the session)." -Command $text)
+            return (New-PolicyVerdict -Allowed $false -Rule 'DeniedExtraVerb' -Reason "The platform file of '$ruleName' lists this command, but its word '$deniedWord' is one the tool never sends in an extra command." -Command $text)
         }
         return (New-PolicyVerdict -Allowed $true -Rule 'Allow:Platform' -Reason "Exact command listed by the platform file of '$ruleName' (ExtraReadOnlyCommands)." -Command $text)
     }
@@ -1905,9 +1891,12 @@ function Invoke-PolicySelfTest {
     # Extra commands in the words of other vendors: reading ones are allowed as exact text, and ones that change a device,
     # raise the privilege level or leave it are refused although the file lists them - also abbreviated, with a leading
     # slash, or joined with a hyphen.
-    $readExtras = @('display version', 'display current-configuration', 'display saved-configuration', 'get system status', 'list interfaces', 'print status')
+    $readExtras = @('display version', 'display current-configuration', 'display saved-configuration', 'display ssh server status', 'display boot-loader', 'get system status', 'list ltm virtual')
     $badExtras = @('/system reboot', '/system/reset-configuration', 'unconfigure switch all', 'disable port 1', 'reboot-now', 'exe reboot', 'rese', 'sav', 'system-view', 'sys',
-        'super', 'create vlan 5', 'diagnose sys kill 1', 'display reset-reason', 'do show version', 'wr', 'copy a b', 'request restart', 'x', 'run show version', 'get router info ; reload')
+        'super', 'create vlan 5', 'diagnose sys kill 1', 'display reset-reason', 'do show version', 'wr', 'copy a b', 'request restart', 'x', 'run show version', 'get router info ; reload',
+        '/user add name=x group=full', 'ip service enable telnet', 'interface disable ether1', 'file remove x.cfg', 'file copy /config/x.conf admin@192.0.2.9:/tmp/x', 'admin telnet 192.0.2.9',
+        'modify auth user admin password x', 'boot-loader file flash:/a.ipe', 'ssh2 192.0.2.9', 'stelnet 192.0.2.9', 'fw unloadlocal', 'cpstop', 'redundancy force-switchover', '!sh', '.reboot',
+        'print status', 'info', 'Display version', 'DISPLAY VERSION', 'get system.reboot', 'display x,kill 1', 'list sys db ; x', 'get execute reboot', 'display zeroise all')
     $vendorRules = New-GuardRule -Name 'SelfTest.Extra' -ExactCommands @($readExtras + $badExtras)
     foreach ($command in $readExtras) {
         $verdict = Test-ReadOnlyCommand -Command $command -Rules $vendorRules

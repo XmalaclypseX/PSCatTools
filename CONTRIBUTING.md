@@ -28,6 +28,10 @@ It needs the modules PSScriptAnalyzer and Pester, changes nothing and contacts n
 
 When you change a script on purpose, `src/SHA256SUMS.txt` has to be regenerated; the check script prints the command when a hash does not match. Script files keep Windows line endings (`.gitattributes` sees to that), so the hashes are the same in every checkout.
 
+## Platform files
+
+A device type is one JSON file in `src/platforms` (see `docs/platform-guide.md`). A pull request that adds or changes one of these files also regenerates `src/SHA256SUMS.txt`, which lists them as `platforms/<name>.json`, and says in the changelog on which device and software version the commands were tried, or that they were not. A platform file never needs a change to the command guard; a pull request that changes both is two pull requests.
+
 ## Recorded behaviour
 
 `tests/PSCatTools.Recorded.Tests.ps1` compares what the tool does for the four platforms it ships with (the resolved profile, the answers of the read-only guard, and whole sessions against simulated devices inside the test) with copies recorded in `tests/data/golden`. A change that is not meant to alter behaviour must leave those files alone. When a change of behaviour is intended, record again and read the difference before you commit it:

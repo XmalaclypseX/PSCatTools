@@ -1600,6 +1600,15 @@ Describe 'what the independent review of 1.1 found, and stays fixed' {
         @{ Command = 'exe reboot' }, @{ Command = 'rese' }, @{ Command = 'sav' }, @{ Command = 'system-view' }, @{ Command = 'sys' }, @{ Command = 'super' }, @{ Command = 'create vlan 5' }
         @{ Command = 'diagnose sys kill 1' }, @{ Command = 'wr' }, @{ Command = 'do show version' }, @{ Command = 'copy a b' }, @{ Command = 'debug all' }, @{ Command = 'request restart system' }
         @{ Command = 'no logging' }, @{ Command = 'x' }, @{ Command = 'display reset-reason' }, @{ Command = 'get system clear' }, @{ Command = 'REBOOT' }, @{ Command = 'Display Version Rebo' }
+        # second round of the review: a changing word that is not the first one, words on no list, other joiners, other first words
+        @{ Command = '/user add name=x group=full' }, @{ Command = 'ip service enable telnet' }, @{ Command = 'interface disable ether1' }, @{ Command = 'ip address remove 0' }
+        @{ Command = 'file remove x.cfg' }, @{ Command = 'file copy /config/x.conf admin@192.0.2.9:/tmp/x' }, @{ Command = 'admin telnet 192.0.2.9' }, @{ Command = 'modify auth user admin password x' }
+        @{ Command = 'tmsh modify sys db x' }, @{ Command = 'boot-loader file flash:/a.ipe' }, @{ Command = 'ssh2 192.0.2.9' }, @{ Command = 'stelnet 192.0.2.9' }, @{ Command = 'fw unloadlocal' }
+        @{ Command = 'cpstop' }, @{ Command = 'redundancy force-switchover' }, @{ Command = 'renew dhcp' }, @{ Command = 'init 0' }, @{ Command = 'zeroise all' }, @{ Command = 'lock' }
+        @{ Command = '.reboot' }, @{ Command = ':reboot' }, @{ Command = '!sh' }, @{ Command = '(reboot)' }, @{ Command = 'admin=reboot' }, @{ Command = 'admin reb' }, @{ Command = 'file del x.cfg' }
+        @{ Command = 'print status' }, @{ Command = 'info' }, @{ Command = 'Display version' }, @{ Command = 'DISPLAY VERSION' }, @{ Command = 'displayx version' }, @{ Command = 'getall' }
+        @{ Command = 'get system.reboot' }, @{ Command = 'display x,kill 1' }, @{ Command = 'display x+reload' }, @{ Command = 'get execute reboot' }, @{ Command = 'display zeroise all' }
+        @{ Command = 'display redundancy switchover' }, @{ Command = 'list sys db' + [char]9 + 'x' }
     ) {
         $rules = New-GuardRule -Name 'Example.OS' -PagingCommand 'terminal length 0' -ListedCommands @($Command) -ExactCommands @($Command)
         $verdict = Test-ReadOnlyCommand -Command $Command -Rules $rules
@@ -1609,7 +1618,8 @@ Describe 'what the independent review of 1.1 found, and stays fixed' {
     }
     It 'still allows the reading extra command <Command>' -ForEach @(
         @{ Command = 'display version' }, @{ Command = 'display current-configuration' }, @{ Command = 'display saved-configuration' }, @{ Command = 'get system status' }
-        @{ Command = 'list interfaces' }, @{ Command = 'print status' }, @{ Command = 'display interface brief' }, @{ Command = 'get hardware nic port1' }
+        @{ Command = 'list interfaces' }, @{ Command = 'display interface brief' }, @{ Command = 'get hardware nic port1' }, @{ Command = 'display ssh server status' }
+        @{ Command = 'display boot-loader' }, @{ Command = 'display startup' }, @{ Command = 'list ltm virtual' }
     ) {
         $rules = New-GuardRule -Name 'Example.OS' -PagingCommand 'terminal length 0' -ListedCommands @($Command) -ExactCommands @($Command)
         $verdict = Test-ReadOnlyCommand -Command $Command -Rules $rules
@@ -1641,10 +1651,18 @@ Describe 'what the independent review of 1.1 found, and stays fixed' {
         @{ Key = 'Hint'; Value = ("zero" + [char]0x200B + "width") }
         @{ Key = 'DisplayName'; Value = ("line" + [char]0x2028 + "break") }
         @{ Key = 'Hint'; Value = ("soft" + [char]0xAD + "hyphen") }
+        @{ Key = 'Hint'; Value = ("vowel" + [char]0x180E + "separator") }
+        @{ Key = 'DisplayName'; Value = ("annotation" + [char]0xFFF9 + "x") }
+        @{ Key = 'Hint'; Value = ("filler" + [char]0x3164 + "x") }
+        @{ Key = 'DisplayName'; Value = ("tag" + [char]::ConvertFromUtf32(0xE0041) + "x") }
+        @{ Key = 'Hint'; Value = ("private" + [char]0xE000 + "use") }
     ) {
         $record = Read-Changed -Change { param($d) $d[$Key] = $Value }.GetNewClosure()
         $record.Valid | Should -BeFalse
         ($record.Problems -join ' ') | Should -Match ($Key + ' ')
+    }
+    It 'still takes ordinary text in other languages in what is shown' {
+        (Read-Changed -Change { param($d) $d['DisplayName'] = 'Beispiel-Gerät (Größe M)'; $d['Hint'] = 'Señal: «show version» — línea 1' }).Valid | Should -BeTrue
     }
     It 'refuses such a character in the login note and in a sample prompt too' {
         (Read-Changed -Change { param($d) $d['Defaults']['LoginNote'] = ("note " + [char]0x85 + " more") }).Valid | Should -BeFalse

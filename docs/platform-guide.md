@@ -67,7 +67,7 @@ misspelled key is never ignored silently. Upper and lower case in key names matt
 | `Reports` | Commands for the report items `Version`, `Inventory`, `Arp`, `Mac`, `Interfaces`, `Neighbors`: `"Version": [ { "Command": "show version" } ]`. An item that is left out is not collected for this platform. `Optional` is read and kept, but release 1.1 does not act on it yet. |
 | `CommandSets` | Named lists of commands. A job of the type `Device.CLI.ReadOnlyCommands` names a set with `CommandSet`. The sample jobs use `Health` and `AuthDiscovery`. |
 | `AllowAnyShow` | `false` (default): a job may send only the `show` commands this file lists. `true`: any command that starts with `show`. This is a broad permission and is shown before the approval. |
-| `ExtraReadOnlyCommands` | Exact commands that do not start with `show` and that a job may send, for a device whose read commands start with another word (`display version`, `get system status`). See rule 2 in section 4 for what is refused. |
+| `ExtraReadOnlyCommands` | Exact commands that do not start with `show` and that a job may send, for a device whose read commands start with `display`, `get` or `list` (`display version`, `get system status`). Any other first word is refused; see rule 2 in section 4. |
 | `Errors` | Patterns of the lines with which the device says it rejected a command. |
 | `Hints` | Words for the person who reads a failure: `RejectedCommand`, `RejectedNotes` (`[{ "Pattern": ..., "Text": ... }]`), `CutOff`, `MissingLine`. |
 | `Secrets` | Extra patterns for lines that hold a secret (rule 6). A group named `val` hides what it matches; without that group everything after the match is hidden. |
@@ -94,16 +94,16 @@ checks every line before it is sent, whatever a file lists.
    forbidden characters and unsafe pipes. A file that lists such a command is not used; its devices fail with
    `PlatformInvalid`.
 2. **Commands are exact text.** No wildcards and no patterns can allow a command. An extra command
-   (`ExtraReadOnlyCommands`) is also read word by word, with a word split at `/`, `-` and `_`. It is refused when it
-   starts with a word that changes a device, raises the privilege level, leaves the device, reaches another host or
-   belongs to the session (`reboot`, `system`, `super`, `disable`, `create`, `copy`, `debug`, `request`, `no` and many
-   more), with an abbreviation of such a word (`sav`, `rese`, `sys`), or when a word such as `reset`, `kill`, `delete`,
-   `write`, `clear` or `install` stands anywhere in it. This errs on the side of refusing: `display reset-reason` is
-   refused although it only reads.
-   **The tool cannot know every vendor's words.** A command that passes these checks can still change a device you know
-   and the tool does not. Every extra command is shown before the approval, and whoever approves the file is the check
-   that it only reads. Also restrict the account on the device itself (setup guide, section 3): that is the real
-   boundary.
+   (`ExtraReadOnlyCommands`) must also **start with a read verb the tool knows: `display`, `get` or `list`** (lower
+   case). The list is part of the tool, as the paging commands are: the tool cannot judge a verb it does not know, so a
+   device whose read commands start with another word needs a release of the tool. On top of that, no word of an extra
+   command may be one such as `reset`, `kill`, `delete`, `write`, `clear`, `install` or `execute`, or an abbreviation of
+   one; the command is split at every character that is not a letter or a digit. This errs on the side of refusing:
+   `display reset-reason` is refused although it only reads.
+   **The tool still cannot know what a command does on your device.** `display`, `get` and `list` are read verbs on the
+   command lines the tool's authors know of; that they only read on yours is for you to check. Every extra command is
+   shown before the approval, and whoever approves the file is the check that it only reads. Also restrict the account
+   on the device itself (setup guide, section 3): that is the real boundary.
 3. **Paging commands come from a list in the tool** (`terminal length 0`, `set cli pager off`). A file names one of
    the two, as exact text; a new one needs a release of the tool.
 4. **`show` is not assumed safe on a new platform.** For your files only the listed commands run, unless the file sets
@@ -191,7 +191,8 @@ then fail with `PlatformNotApproved` and are not contacted.
 If the file itself is removed or renamed while `settings.json` still approves it, its devices fail with
 `PlatformInvalid` (the file was not found) and all others run. If both the file and its entry are gone, a device that
 still names the platform is a mistake in `inventory.json` like any unknown `VendorProfile`: the tool stops with a
-`FATAL:` line before it contacts anything. Give such a device another platform, or disable it, first.
+`FATAL:` line before it contacts anything, also when that device is disabled. Give such a device another platform,
+or remove it from the list, first.
 
 ## 7. What is still in the scripts
 
