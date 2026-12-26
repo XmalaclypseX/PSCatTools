@@ -109,8 +109,9 @@
     SAMPLE-) and has no address yet; every other run leaves the name as it is.
 
 .PARAMETER Platform
-    Cisco.IOS (IOS 15.x), Cisco.IOSXE (IOS-XE 16.x or 17.x), Cisco.NXOS (Nexus) or PaloAlto.PANOS (Palo Alto firewall):
-    the platform of the first device (a switch or a firewall).
+    The platform of the first device (a switch or a firewall): the name of one of the platform files in the folder
+    'platforms' next to this script. The tool comes with Cisco.IOS (IOS 15.x), Cisco.IOSXE (IOS-XE 16.x or 17.x),
+    Cisco.NXOS (Nexus) and PaloAlto.PANOS (Palo Alto firewall).
     Used only when inventory.json has no switch yet and the script creates the first one. Optional: left out, the
     script asks for it. With -Platform, -NewDeviceName and -DeviceAddress nothing about the switch is asked.
 
@@ -123,7 +124,8 @@
 
 .PARAMETER CredentialSecretName
     Secret name for the device account: letters, digits, dot, underscore and hyphen. Without it the setup uses the name
-    the chosen entry already has; for a device without one, PanOS-Cred for a firewall and Cisco-IOS-Cred for a Cisco switch.
+    the chosen entry already has; for a device without one, the name its platform file suggests (PanOS-Cred for a
+    firewall, Cisco-IOS-Cred for a Cisco switch).
 
 .PARAMETER ConfigPath
     Folder that holds settings.json, inventory.json, activities.json, Invoke-PSCatToolsReadOnly.ps1 and Manage-PSCatToolsDevices.ps1.
@@ -158,7 +160,8 @@ param(
     [string]$NewDeviceName,
 
     # The platform of the first device, used when inventory.json has no switch yet. Left out, a guided run asks for it.
-    [ValidateSet('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')]
+    # It has to be the name of a platform file in the folder 'platforms'; that is checked before anything is changed.
+    [ValidatePattern('^[A-Za-z0-9](?:[A-Za-z0-9._\-]{0,62}[A-Za-z0-9_\-])?\z')]
     [string]$Platform,
 
     # Use = an existing SecretStore vault of this account is used without the question. Erasing is never a parameter.
@@ -391,6 +394,21 @@ function Assert-SetupReply {
         throw "$Missing was not given, and this session cannot ask a question (for example pwsh -NonInteractive). Run this script in an interactive pwsh window, or give the answers as parameters: -Platform, -NewDeviceName and -DeviceAddress for a first device on an empty list; -DeviceName and -DeviceAddress for an entry that is already in inventory.json; -ExistingVault Use for an existing vault. This script changed nothing."
     }
     throw "$Missing was not entered, so the setup stopped here. This script changed nothing."
+}
+
+function Get-PlatformText {
+    # Pure. One text of a platform from the list the shared module reads from the platform files (Get-PSCatToolsPlatformSummary):
+    # LoginName (the name suggested for the saved login), Group (the group suggested for a new device), LoginNote (what
+    # the account must be able to do), DisplayName or Hint. An empty text for a platform that is not on the list.
+    param(
+        [AllowEmptyString()][string]$Platform,
+        [AllowNull()][object[]]$Rows = @(),
+        [Parameter(Mandatory = $true)][ValidateSet('LoginName', 'Group', 'LoginNote', 'DisplayName', 'Hint')][string]$Field
+    )
+    foreach ($row in @($Rows)) {
+        if (($null -ne $row) -and ([string]$row.Name -ceq $Platform)) { return [string]$row.$Field }
+    }
+    return ''
 }
 
 function Resolve-EntryChoice {
@@ -666,6 +684,14 @@ try {
     $commonModule = [System.IO.Path]::Combine($PSScriptRoot, 'PSCatTools.Common.psm1')
     if (-not [System.IO.File]::Exists($commonModule)) { throw "PSCatTools.Common.psm1 was not found next to this script ($PSScriptRoot). Unpack the whole PSCatTools zip into one folder." }
     Import-Module -Name $commonModule -Force -ErrorAction Stop
+    # The platforms a device can have: one file each, in the folder 'platforms' next to this script.
+    $script:PlatformRows = @(Get-PSCatToolsPlatformSummary -ToolRoot $PSScriptRoot | Where-Object { $_.Usable })
+    if ($script:PlatformRows.Count -eq 0) { throw "No platform file could be read from the folder 'platforms' next to this script ($PSScriptRoot). Unpack the whole PSCatTools zip into one folder. This script changed nothing." }
+    $platformGiven = ''   # -Platform in the spelling of its platform file
+    if ($Platform.Length -gt 0) {
+        $platformGiven = Resolve-EntryChoice -Name ([string[]]@($script:PlatformRows | ForEach-Object { [string]$_.Name })) -Answer $Platform
+        if (($platformGiven.Length -eq 0) -or ($Platform -match '^[0-9]+\z')) { throw "-Platform '$Platform' is not a platform this tool has a file for. The platforms are: $(@($script:PlatformRows | ForEach-Object { [string]$_.Name }) -join ', '). This script changed nothing." }
+    }
     # ---------- 1. Checks and questions (nothing is changed before step 2) ----------
     if (-not $IsWindows) { throw 'This setup script supports Windows only.' }
     if ([string]::IsNullOrWhiteSpace($ConfigPath)) { throw 'ConfigPath is empty (the script was not run from a file). Pass -ConfigPath.' }
@@ -836,29 +862,30 @@ try {
     $loginPlatform = ''   # the platform of the device whose login is asked for (wording, and the default name of a firewall login)
     if ($createNew) {
         # inventory.json has no switch yet: ask for what was not given, in the order platform, name, address.
-        $platforms = [string[]]@('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')
-        $newPlatform = $Platform
+        # the platforms come from the platform files, in the order of their names
+        $platforms = [string[]]@($script:PlatformRows | ForEach-Object { [string]$_.Name })
+        $newPlatform = $platformGiven
         if ($newPlatform.Length -eq 0) {
             Write-Host ''
             Write-Host 'Your first device. Which platform is it? (On a switch, "show version" tells you.)' -ForegroundColor Yellow
-            Write-Host '   1  Cisco.IOS     IOS 15.x'
-            Write-Host '   2  Cisco.IOSXE   IOS-XE 16.x or 17.x (for example Catalyst 9000)'
-            Write-Host '   3  Cisco.NXOS    Nexus'
-            Write-Host '   4  PaloAlto.PANOS  Palo Alto Networks firewall (PAN-OS)'
+            for ($p = 0; $p -lt $script:PlatformRows.Count; $p++) {
+                Write-Host ('  {0,2}  {1,-16} {2}' -f ($p + 1), $script:PlatformRows[$p].Name, $script:PlatformRows[$p].Hint)
+            }
             Write-Host '  A wrong platform makes the tool send the wrong show commands. Press Enter to stop here.'
             for ($try = 1; ($try -le $maxTries) -and ($newPlatform.Length -eq 0); $try++) {
-                $reply = Read-SetupLine -Prompt 'Platform (1, 2, 3 or 4)'
+                $reply = Read-SetupLine -Prompt 'Platform (number or name)'
                 Assert-SetupReply -Reply $reply -Missing 'The platform of your first device (-Platform)'
                 $newPlatform = Resolve-EntryChoice -Name $platforms -Answer $reply.Text
-                if ($newPlatform.Length -eq 0) { Write-Host ("  '{0}' is not 1, 2, 3 or 4, and not one of the platform names." -f $reply.Text) }
+                if ($newPlatform.Length -eq 0) { Write-Host ("  '{0}' is not a number from the list and not one of the platform names." -f $reply.Text) }
             }
             Assert-SetupAnswerFound -Answer $newPlatform -What 'The platform of your first device (-Platform)' -Tries $maxTries
         }
-        # A firewall has a login of its own: unless -CredentialSecretName was given, it is stored under a name of its own, so
-        # that the Cisco switches added later can keep theirs under 'Cisco-IOS-Cred'.
-        if (($newPlatform -ceq 'PaloAlto.PANOS') -and (-not $PSBoundParameters.ContainsKey('CredentialSecretName'))) {
-            $CredentialSecretName = 'PanOS-Cred'
-            Add-Step -Step 'Prerequisites' -Item 'First device' -Result 'INFO' -Detail "a firewall: its login is stored in the vault as '$CredentialSecretName' (a Cisco switch you add later gets a login of its own)"
+        # A platform file can suggest a login name of its own (the firewall's does): unless -CredentialSecretName was given,
+        # the login is stored under that name, so that devices of another kind added later can keep theirs under their own.
+        $platformLogin = Get-PlatformText -Platform $newPlatform -Rows $script:PlatformRows -Field 'LoginName'
+        if (($platformLogin.Length -gt 0) -and ($platformLogin -cne $CredentialSecretName) -and (-not $PSBoundParameters.ContainsKey('CredentialSecretName'))) {
+            $CredentialSecretName = $platformLogin
+            Add-Step -Step 'Prerequisites' -Item 'First device' -Result 'INFO' -Detail "platform ${newPlatform}: its login is stored in the vault as '$CredentialSecretName' (a device of another kind that you add later gets a login of its own)"
         }
         $loginPlatform = $newPlatform
         $nameAfter = $NewDeviceName
@@ -901,7 +928,7 @@ try {
             for ($i = 0; $i -lt $entryViews.Count; $i++) {
                 Write-Host ('  {0,2}  {1,-26} {2,-12} {3}' -f ($i + 1), $entryViews[$i].Name, $entryViews[$i].Platform, (Format-EntryNote -View $entryViews[$i]))
             }
-            Write-Host '  Choose the entry whose platform matches the device: Cisco.IOS = IOS 15.x, Cisco.IOSXE = IOS-XE 16.x or 17.x, Cisco.NXOS = Nexus, PaloAlto.PANOS = Palo Alto firewall.'
+            Write-Host ('  Choose the entry whose platform matches the device: {0}.' -f (@($script:PlatformRows | ForEach-Object { '{0} = {1}' -f $_.Name, $_.Hint }) -join ', '))
             Write-Host '  Next you are asked for what is still missing: the name of your device (for a sample entry) and its address. Press Enter to stop here.'
             if (@($entryViews | Where-Object { $_.AddressState -ceq 'Set' }).Count -gt 0) {
                 Write-Host '  An entry that already has an address is not asked for one: for such an entry the changes start right after this answer.'
@@ -921,7 +948,8 @@ try {
         $targetView = @($entryViews | Where-Object { $_.Name -eq $targetName })[0]
         $targetName = $targetView.Name   # the spelling that inventory.json uses
         # The login belongs to the entry. Unless -CredentialSecretName was given, it is stored under the name the entry
-        # already uses; a firewall entry without a name of its own gets 'PanOS-Cred', never the name of the Cisco login.
+        # already uses; an entry without a name of its own gets the name its platform file suggests (a firewall entry
+        # 'PanOS-Cred', never the name of the Cisco login).
         $targetNode = @(@(Get-Prop -Object $inventory -Name 'Devices') | Where-Object { [string](Get-Prop -Object $_ -Name 'Name') -ceq $targetName })[0]
         $loginPlatform = [string](Get-Prop -Object $targetNode -Name 'VendorProfile')
         $entrySecretValue = Get-Prop -Object $targetNode -Name 'CredentialSecretName'
@@ -932,9 +960,10 @@ try {
         if (-not $PSBoundParameters.ContainsKey('CredentialSecretName')) {
             if ([string]::IsNullOrWhiteSpace($entrySecret) -or (Test-IsPlaceholder -Value $entrySecret)) {
                 # no name of its own yet: the plan below writes the name into the entry
-                if ($loginPlatform -ceq 'PaloAlto.PANOS') {
-                    $CredentialSecretName = 'PanOS-Cred'
-                    Add-Step -Step 'Prerequisites' -Item 'First device' -Result 'INFO' -Detail "a firewall: its login is stored in the vault as '$CredentialSecretName'"
+                $platformLogin = Get-PlatformText -Platform $loginPlatform -Rows $script:PlatformRows -Field 'LoginName'
+                if (($platformLogin.Length -gt 0) -and ($platformLogin -cne $CredentialSecretName)) {
+                    $CredentialSecretName = $platformLogin
+                    Add-Step -Step 'Prerequisites' -Item 'First device' -Result 'INFO' -Detail "platform ${loginPlatform}: its login is stored in the vault as '$CredentialSecretName'"
                 }
             } elseif ($entrySecret -cmatch '^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}\z') {
                 if ($entrySecret -cne $CredentialSecretName) {
@@ -1045,11 +1074,12 @@ try {
         # the first group of the file that has a list of members gets the switch (one job, CLI.Health, goes by group)
         $groupNodes = @(Get-Prop -Object $inventory -Name 'Groups')
         $joined = ''
-        # A firewall goes into the group 'Firewalls' when the file has one; every other device, and a file without that
-        # group, into the first group.
+        # A device whose platform file suggests a group (a firewall: 'Firewalls') goes into that group when the file has
+        # one; every other device, and a file without that group, into the first group.
         $groupOrder = [System.Collections.Generic.List[int]]::new()
-        if ($newPlatform -ceq 'PaloAlto.PANOS') {
-            for ($g = 0; $g -lt $groupNodes.Count; $g++) { if (($null -ne $groupNodes[$g]) -and ([string](Get-Prop -Object $groupNodes[$g] -Name 'Name') -ieq 'Firewalls')) { $groupOrder.Add($g) } }
+        $platformGroup = Get-PlatformText -Platform $newPlatform -Rows $script:PlatformRows -Field 'Group'
+        if ($platformGroup.Length -gt 0) {
+            for ($g = 0; $g -lt $groupNodes.Count; $g++) { if (($null -ne $groupNodes[$g]) -and ([string](Get-Prop -Object $groupNodes[$g] -Name 'Name') -ieq $platformGroup)) { $groupOrder.Add($g) } }
         }
         for ($g = 0; $g -lt $groupNodes.Count; $g++) { if (-not $groupOrder.Contains($g)) { $groupOrder.Add($g) } }
         foreach ($g in $groupOrder) {
@@ -1307,20 +1337,20 @@ try {
             Add-Step -Step 'Credential' -Item $CredentialSecretName -Result 'SKIP' -Detail "already stored (type=$($secretInfo[0].Type)); use -ReplaceCredential to enter it again"
             if ([string]$secretInfo[0].Type -ne 'PSCredential') { Add-Step -Step 'Credential' -Item $CredentialSecretName -Result 'WARN' -Detail "the stored secret is type $($secretInfo[0].Type); the tool expects a PSCredential" }
         } else {
-            if ($loginPlatform -ceq 'PaloAlto.PANOS') {
-                Write-Say '  This is the login of the FIREWALL. The account must be allowed to run "show config running" on it.' 'Yellow'
-                Write-Say "  It is stored as '$CredentialSecretName'."
-                if ($CredentialSecretName -ieq 'Cisco-IOS-Cred') {   # vault names do not tell upper from lower case
-                    Write-Say "  Note: the menu suggests that same name for Cisco switches. If your switches use another account, give the firewall a login name of its own later with [E]." 'Yellow'
-                } else {
-                    Write-Say '  A Cisco switch you add later gets a login of its own; the menu asks for it then.'
-                }
-                $credential = Get-Credential -Message "Account for firewall '$nameAfter' ($entryAddressAfter). It is stored in vault '$VaultName' as secret '$CredentialSecretName'."
-            } else {
-                Write-Say '  The account must have privilege level 15 (admin rights) on the switch. On IOS and IOS-XE its prompt ends in # right after login; on Nexus it needs a role that may read the whole configuration.' 'Yellow'
-                Write-Say '  With a lower level the switch refuses "show running-config" and the backup fails.'
-                $credential = Get-Credential -Message "Account for device '$nameAfter' ($entryAddressAfter), privilege level 15. It is stored in vault '$VaultName' as secret '$CredentialSecretName'."
+            # What the account must be able to do is a sentence of the platform file (Defaults.LoginNote).
+            $loginNote = Get-PlatformText -Platform $loginPlatform -Rows $script:PlatformRows -Field 'LoginNote'
+            if ($loginNote.Length -eq 0) { $loginNote = 'The account must be allowed to show the whole configuration of the device.' }
+            Write-Say ('  ' + $loginNote) 'Yellow'
+            Write-Say "  It is stored as '$CredentialSecretName'."
+            $ownLogin = Get-PlatformText -Platform $loginPlatform -Rows $script:PlatformRows -Field 'LoginName'
+            # vault names do not tell upper from lower case
+            $sharedWith = @($script:PlatformRows | Where-Object { ([string]$_.Name -cne $loginPlatform) -and ([string]$_.LoginName -ieq $CredentialSecretName) -and ([string]$_.LoginName -ine $ownLogin) } | ForEach-Object { [string]$_.Name })
+            if ($sharedWith.Count -gt 0) {
+                Write-Say ("  Note: the menu suggests that same name for devices of another kind ({0}). If those use another account, give this device a login name of its own later with [E]." -f ($sharedWith -join ', ')) 'Yellow'
+            } elseif (@($script:PlatformRows | Where-Object { [string]$_.LoginName -ine $CredentialSecretName }).Count -gt 0) {
+                Write-Say '  A device of another kind that you add later gets a login of its own; the menu asks for it then.'
             }
+            $credential = Get-Credential -Message "Account for device '$nameAfter' ($entryAddressAfter). It is stored in vault '$VaultName' as secret '$CredentialSecretName'."
             if ($null -eq $credential) { throw 'No credential was entered.' }
             try {
                 if ($ReplaceCredential) { Set-Secret -Name $CredentialSecretName -Secret $credential -Vault $VaultName } else { Set-Secret -Name $CredentialSecretName -Secret $credential -Vault $VaultName -NoClobber }

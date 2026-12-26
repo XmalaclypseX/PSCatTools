@@ -215,9 +215,33 @@ Invoke-Section 'Config' {
     }
 }
 
+# ---------------------------------------------------------------- 3a. Platform files
+# One row per platform file: the ones that come with the tool (<tool folder>\platforms) and your own (<settings
+# folder>\platforms.local). A file of your own has to be approved in the menu (option W) before a device can use it.
+$script:Platforms = @()
+Invoke-Section 'Platforms' {
+    $script:Platforms = @(Get-PSCatToolsPlatformSummary -ToolRoot $PSScriptRoot -ConfigPath $ConfigDir)
+    if (@($script:Platforms | Where-Object { $_.Usable }).Count -eq 0) { Add-Check 'Platforms' 'platforms' 'FAIL' "no usable platform file in $([System.IO.Path]::Combine($PSScriptRoot, 'platforms')); unpack the whole PSCatTools zip into one folder" }
+    foreach ($platform in $script:Platforms) {
+        $where = if ($platform.Source -eq 'Shipped') { "platforms\$($platform.FileName)" } else { "platforms.local\$($platform.FileName)" }
+        switch ([string]$platform.State) {
+            'Shipped'     { Add-Check 'Platforms' $platform.Name 'PASS' "comes with the tool ($where): $($platform.DisplayName)" }
+            'Approved'    { Add-Check 'Platforms' $platform.Name 'PASS' "your file ($where), approved: $($platform.DisplayName)" }
+            'NotApproved' { Add-Check 'Platforms' $platform.Name 'WARN' "your file ($where) is not approved yet; a device of this platform fails with PlatformNotApproved until you approve the file in the menu (option W)" }
+            'Changed'     { Add-Check 'Platforms' $platform.Name 'WARN' "your file ($where) was changed after it was approved, so the approval has ended; a device of this platform fails with PlatformNotApproved until you approve the file again in the menu (option W)" }
+            default       {
+                $verdict = if (($platform.Source -eq 'Shipped') -and (-not $platform.Stray)) { 'FAIL' } else { 'WARN' }
+                Add-Check 'Platforms' $platform.Name $verdict "$where cannot be used: $(@($platform.Problems) -join ' ')"
+            }
+        }
+    }
+}
+
 # ---------------------------------------------------------------- 4. Inventory
 Invoke-Section 'Inventory' {
-    $knownVendors = @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')
+    # every platform file gives a name, usable or not: a device on a file that cannot be used fails by itself at run time
+    $knownVendors = @($script:Platforms | ForEach-Object { [string]$_.Name } | Sort-Object -Unique)
+    $usableVendors = @($script:Platforms | Where-Object { $_.Usable } | ForEach-Object { [string]$_.Name })
     $devices = Get-PropList $script:Inventory 'Devices'
     if ($devices.Count -eq 0) { Add-Check 'Inventory' 'Devices' 'FAIL' 'no devices found in inventory.json' }
     $seen = @{}
@@ -235,6 +259,7 @@ Invoke-Section 'Inventory' {
         elseif ($seen.ContainsKey($dn.ToLowerInvariant())) { $problems.Add('duplicate Name') }
         else { $seen[$dn.ToLowerInvariant()] = $true }
         if ($knownVendors -notcontains $vendor) { $problems.Add("VendorProfile '$vendor' is not one of $($knownVendors -join ', ')") }
+        elseif ($usableVendors -notcontains $vendor) { $warns.Add("the platform file of '$vendor' cannot be used yet (see the Platforms rows)") }
         if ([string]::IsNullOrWhiteSpace($cred)) { $problems.Add('CredentialSecretName missing') }
         if (($null -ne $enabledRaw) -and ($enabledRaw -isnot [bool])) { $problems.Add("Enabled must be a JSON boolean (got '$enabledRaw')") }
         if ([string]::IsNullOrWhiteSpace($addr) -or (Test-IsPlaceholder $addr)) { $warns.Add('Address empty or placeholder') }

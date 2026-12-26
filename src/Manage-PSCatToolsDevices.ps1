@@ -113,7 +113,8 @@ $script:ActivitiesPath    = ''
 $script:ToolPath          = ''
 $script:HostsFile         = ''
 $script:PwshPath          = 'pwsh'
-$script:KnownVendors      = @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')
+$script:Platforms         = @()   # one row per platform file, from the shared module (Read-PlatformList)
+$script:KnownVendors      = @()   # the names of the platforms a device can be given: those whose file can be used
 $script:SafeNameRegex     = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'   # same as the tool; use with -cmatch
 $script:ReservedNameRegex = '^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)'          # same as the tool; case-insensitive
 $script:AddressRegex      = '^[A-Za-z0-9][A-Za-z0-9._:\[\]%-]*\z'                      # same as the tool
@@ -942,8 +943,7 @@ function Invoke-TrustFlow {
         } else {
             Write-Host ("  The tool then runs activity '{0}' without -TrustNewHostKeys: it logs in only if the device presents exactly this key." -f $script:TrustActivity)
             Write-Host '  That run reads the device login from the vault and writes backup, report and log files.'
-            if ([string]$View.VendorProfile -ceq 'PaloAlto.PANOS') { Write-Host '  The login must be allowed to run "show config running" on this firewall.' }
-            else { Write-Host '  The login must have privilege level 15 (admin rights) on this switch, or the switch refuses "show running-config".' }
+            Write-Host ('  ' + (Get-PlatformText -Vendor ([string]$View.VendorProfile) -Field 'LoginNote'))
             $typed = Read-Text -Prompt '  Type YES to store this key as trusted and run the first backup'
             if ($typed -cne 'YES') {
                 Write-Host '  Not confirmed. Nothing was changed.'
@@ -1681,18 +1681,48 @@ function Test-NewSecretName {
     return $true
 }
 
+function Read-PlatformList {
+    # Reads the platform files through the shared module and keeps the result for this session: $script:Platforms (one
+    # row per file) and $script:KnownVendors (the names a device can be given). Read-only. Returns '' or what went wrong.
+    param([AllowEmptyString()][string]$ToolRoot = $PSScriptRoot)
+    try {
+        $script:Platforms = @(Get-PSCatToolsPlatformSummary -ToolRoot $ToolRoot)
+        $script:KnownVendors = @($script:Platforms | Where-Object { $_.Usable } | ForEach-Object { [string]$_.Name })
+        if ($script:KnownVendors.Count -eq 0) { return "no platform file could be read from the folder 'platforms' in $ToolRoot" }
+        return ''
+    } catch {
+        $script:Platforms = @()
+        $script:KnownVendors = @()
+        return [string]$_.Exception.Message
+    }
+}
+
+function Get-PlatformText {
+    # One text of a platform, from its file: LoginName (the name suggested for the saved login of a device of this
+    # platform), Group (the group suggested for it), LoginNote (what the account must be able to do), DisplayName or Hint.
+    # For a platform that has no usable file: the login name of the Cisco platforms, no group, and a general sentence.
+    param([AllowEmptyString()][string]$Vendor, [Parameter(Mandatory = $true)][ValidateSet('LoginName', 'Group', 'LoginNote', 'DisplayName', 'Hint')][string]$Field)
+    foreach ($row in @($script:Platforms)) {
+        if (($null -ne $row) -and $row.Usable -and ([string]$row.Name -ceq $Vendor)) { return [string]$row.$Field }
+    }
+    if ($Field -ceq 'LoginName') { return 'Cisco-IOS-Cred' }
+    if ($Field -ceq 'LoginNote') { return 'The login must be allowed to show the whole configuration of the device.' }
+    return ''
+}
+
 function Get-DefaultSecretName {
-    # Pure. The name suggested for the saved login of the first device of a kind.
+    # The name suggested for the saved login of the first device of a kind: the one its platform file names.
     param([AllowEmptyString()][string]$Vendor)
-    if ($Vendor -ceq 'PaloAlto.PANOS') { return 'PanOS-Cred' }
-    return 'Cisco-IOS-Cred'
+    return (Get-PlatformText -Vendor $Vendor -Field 'LoginName')
 }
 
 function Get-PreferredGroup {
-    # Pure. The group a new device is offered first: 'Firewalls' for a PAN-OS firewall when the list has that group, else $Fallback.
+    # The group a new device is offered first: the one its platform file suggests ('Firewalls' for a PAN-OS firewall) when
+    # the list has that group, else $Fallback.
     param([AllowEmptyString()][string]$Vendor, [AllowNull()][string[]]$GroupNames = @(), [AllowNull()][string[]]$Fallback = @())
-    if ($Vendor -ceq 'PaloAlto.PANOS') {
-        foreach ($groupName in @($GroupNames)) { if ([string]$groupName -ieq 'Firewalls') { return @([string]$groupName) } }
+    $suggested = Get-PlatformText -Vendor $Vendor -Field 'Group'
+    if ($suggested.Length -gt 0) {
+        foreach ($groupName in @($GroupNames)) { if ([string]$groupName -ieq $suggested) { return @([string]$groupName) } }
     }
     return @($Fallback)
 }
@@ -1780,18 +1810,19 @@ function Invoke-AddDevice {
         if ($other.Address -ieq $address) { Write-Host ('  Note: {0} already uses the address {1}.' -f $other.Name, $address) -ForegroundColor Yellow }
     }
     $enabledViews = @($views | Where-Object { $_.Enabled })
-    $vendorDefault = Get-MostCommon -Values @($enabledViews | ForEach-Object { $_.VendorProfile }) -Fallback 'Cisco.IOS'
-    if (-not ($script:KnownVendors -contains $vendorDefault)) { $vendorDefault = 'Cisco.IOS' }
+    if (@($script:KnownVendors).Count -eq 0) { Write-Host '  No platform file could be read from the folder ''platforms'' next to this script, so no device can be added. Unpack the whole PSCatTools zip into one folder.' -ForegroundColor Yellow; return }
     # No default on purpose: a wrong platform silently produces wrong diffs. Check 'show version' on the switch first.
-    Write-Host '  Check "show version" on the switch: IOS 15.x = Cisco.IOS | IOS-XE 16.x or 17.x (Catalyst 9000) = Cisco.IOSXE | Nexus = Cisco.NXOS | Palo Alto firewall (PAN-OS) = PaloAlto.PANOS' -ForegroundColor Cyan
+    Write-Host ('  Check "show version" on the switch: {0}' -f (@($script:Platforms | Where-Object { $_.Usable } | ForEach-Object { '{0} = {1}' -f $_.Hint, $_.Name }) -join ' | ')) -ForegroundColor Cyan
     $vendor = Read-Choice -Title 'Platform (no default: choose a number)' -Options $script:KnownVendors -Default ''
     if ($vendor.Length -eq 0) { Write-Host '  Cancelled (no platform chosen).'; return }
     $port = Read-Port -Default 22
     if ($port -eq 0) { Write-Host '  Cancelled.'; return }
     $knownSecrets = @(Get-KnownSecret -Views $views)
-    # The login offered first is the one the devices of the same kind use: firewalls and Cisco switches have different logins.
-    $sameKind = @($enabledViews | Where-Object { ([string]$_.VendorProfile -ceq 'PaloAlto.PANOS') -eq ($vendor -ceq 'PaloAlto.PANOS') })
-    if ($sameKind.Count -eq 0) { $sameKind = @($views | Where-Object { ([string]$_.VendorProfile -ceq 'PaloAlto.PANOS') -eq ($vendor -ceq 'PaloAlto.PANOS') }) }   # switched-off ones count too
+    # The login offered first is the one the devices of the same kind use: firewalls and Cisco switches have different
+    # logins. Two platforms are of the same kind when their files suggest the same login name.
+    $kindLogin = Get-DefaultSecretName -Vendor $vendor
+    $sameKind = @($enabledViews | Where-Object { (Get-DefaultSecretName -Vendor ([string]$_.VendorProfile)) -ieq $kindLogin })
+    if ($sameKind.Count -eq 0) { $sameKind = @($views | Where-Object { (Get-DefaultSecretName -Vendor ([string]$_.VendorProfile)) -ieq $kindLogin }) }   # switched-off ones count too
     $secretDefault = Get-MostCommon -Values @($sameKind | ForEach-Object { $_.CredentialSecretName } | Where-Object { -not (Test-Placeholder -Value $_) }) -Fallback (Get-DefaultSecretName -Vendor $vendor)
     # The suggested new name is shown as a numbered choice too, so the list and the default in brackets agree.
     $secretOptions = @($knownSecrets)
@@ -2412,6 +2443,8 @@ try {
     $commonModule = [System.IO.Path]::Combine($PSScriptRoot, 'PSCatTools.Common.psm1')
     if (-not [System.IO.File]::Exists($commonModule)) { throw "PSCatTools.Common.psm1 was not found next to this script ($PSScriptRoot). Unpack the whole PSCatTools zip into one folder." }
     Import-Module -Name $commonModule -Force -ErrorAction Stop
+    $platformProblem = Read-PlatformList -ToolRoot $PSScriptRoot
+    if ($platformProblem.Length -gt 0) { Write-Host ('Note: the platform files could not be used ({0}). Adding a device and changing a platform are off.' -f $platformProblem) -ForegroundColor Yellow }
     if (-not (Get-Module -Name 'Posh-SSH')) { Import-Module -Name 'Posh-SSH' -MinimumVersion '4.0.0' -ErrorAction Stop }
     $loadedModule = Get-Module -Name 'Posh-SSH' | Select-Object -First 1
     if (($null -ne $loadedModule) -and ($loadedModule.Version -ge [version]'4.0.0')) {

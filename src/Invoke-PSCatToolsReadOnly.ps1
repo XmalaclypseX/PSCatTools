@@ -3283,7 +3283,7 @@ function Invoke-BackupActivity {
     if ($runningItem.Count -gt 0) {
         try {
             $lastPath = Join-SafePath -Root ([string]$paths['BackupRoot']) -Child @($Ctx.FolderName, 'last-backup.json')
-            $lastRecord = [ordered]@{ Device = [string]$Ctx.Device.Name; Folder = [string]$Ctx.FolderName; CheckedUtc = [datetime]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture); Status = [string]$runningItem[0].Status; FileStamp = $FileStamp }
+            $lastRecord = [ordered]@{ Device = [string]$Ctx.Device.Name; Folder = [string]$Ctx.FolderName; CheckedUtc = [datetime]::UtcNow.ToString('o', [System.Globalization.CultureInfo]::InvariantCulture); Status = [string]$runningItem[0].Status; FileStamp = $FileStamp; Platform = [string]$Ctx.Device.VendorProfile }
             Write-TextFile -Path $lastPath -Content (ConvertTo-Json -InputObject ([pscustomobject]$lastRecord) -Depth 3) -Atomic
         }
         catch { Add-LogEntry -Buffer $Ctx.Log -Level 'WARN' -EventName 'LastBackupNotRecorded' -Message "last-backup.json could not be written: $($_.Exception.Message)" -DeviceName $Ctx.Device.Name }
@@ -5155,7 +5155,13 @@ try {
         $reportExtra = @{ Outstanding = @($script:CarriedFailures); Fleet = @(); StaleDays = [int]$settings.Report.StaleBackupDays }
         try {
             $enabledNames = [string[]]@($inventory.Devices | Where-Object { $_.Enabled } | ForEach-Object { [string]$_.Name })
-            $reportExtra['Fleet'] = @(Get-PSCatToolsFleetAudit -BackupRoot ([string]$settings.Paths.BackupRoot) -DeviceName $enabledNames -StaleDays ([int]$settings.Report.StaleBackupDays))
+            # the rules for each saved config go by the platform its backup recorded (last-backup.json)
+            $platformAudit = [hashtable]::new([System.StringComparer]::Ordinal)
+            foreach ($platformName in @($script:PlatformTable.Keys)) {
+                $platformRecord = $script:PlatformTable[$platformName]
+                if ($platformRecord.Usable -and ($null -ne $platformRecord.Definition)) { $platformAudit[[string]$platformName] = [string]$platformRecord.Definition['Audit'] }
+            }
+            $reportExtra['Fleet'] = @(Get-PSCatToolsFleetAudit -BackupRoot ([string]$settings.Paths.BackupRoot) -DeviceName $enabledNames -StaleDays ([int]$settings.Report.StaleBackupDays) -PlatformAudit $platformAudit)
         }
         catch { Write-RunWarning -EventName 'FleetOverviewFailed' -Message "The overview of all switches could not be built: $($_.Exception.Message)" }
         $reportPath = ''

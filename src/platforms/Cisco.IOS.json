@@ -5,7 +5,8 @@
   "DisplayName": "Cisco IOS switch",
   "Hint": "IOS 15.x",
   "Defaults": {
-    "CredentialSecretName": "Cisco-IOS-Cred"
+    "CredentialSecretName": "Cisco-IOS-Cred",
+    "LoginNote": "The account must have privilege level 15 (admin rights) on the switch. On IOS and IOS-XE its prompt ends in # right after login; on Nexus it needs a role that may read the whole configuration. With a lower level the switch refuses \"show running-config\" and the backup fails."
   },
   "Session": {
     "PromptPattern": "(?<host>[\\w.\\-]+)(?:\\([^\\)\\r\\n]*\\))?[>#]",

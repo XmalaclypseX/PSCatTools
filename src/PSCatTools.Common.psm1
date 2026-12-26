@@ -662,6 +662,8 @@ function Get-PSCatToolsBackupFolder {
     .DESCRIPTION
         Reads owner.json and last-backup.json in each folder. LastCheckUtc is when a backup last succeeded (changed or not);
         it is empty for a folder that has no last-backup.json (for example one that was copied in from elsewhere).
+        Platform is the platform the device had at its last successful backup (last-backup.json records it from release
+        1.1 on); it is empty for a folder whose last backup is older than that.
     #>
     [CmdletBinding()]
     [OutputType([object[]])]
@@ -706,6 +708,7 @@ function Get-PSCatToolsBackupFolder {
                 LastCheckUtc = $lastCheck
                 LastStatus   = (& $text $last 'Status')
                 StoredUtc    = $stored
+                Platform     = (& $text $last 'Platform')
             })
     }
     return $folders.ToArray()
@@ -791,15 +794,25 @@ function Get-PSCatToolsFolderAudit {
         Offline: reads Current\running-config.txt and Current\startup-config.txt of the folder and nothing else. No secret
         value is returned. Overdue is true when the last successful backup is older than StaleDays (0 switches that off, and
         a folder with no recorded backup time is never called overdue).
+
+        Which rules are applied (the result's Rules) goes by the platform of the folder: 'Cisco' (the secret and
+        weak-setting rules, which know IOS, IOS-XE and NX-OS syntax), 'PanosFile' (is the saved PAN-OS file whole and clean)
+        or 'None'. The platform is the one last-backup.json records, looked up in PlatformAudit. A folder that records no
+        platform, or one that PlatformAudit does not hold, is judged from its text as before release 1.1: PAN-OS output
+        gets 'PanosFile', everything else 'Cisco'.
     .PARAMETER Folder
         One object from Get-PSCatToolsBackupFolder.
+    .PARAMETER PlatformAudit
+        Platform name -> 'Cisco', 'PanosFile' or 'None', from Get-PSCatToolsPlatformAudit. Left out: every folder is judged
+        from its text.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory = $true)]$Folder,
         [ValidateRange(0, 36500)][int]$StaleDays = 2,
-        [datetime]$NowUtc = [datetime]::UtcNow
+        [datetime]$NowUtc = [datetime]::UtcNow,
+        [AllowNull()][System.Collections.IDictionary]$PlatformAudit = $null
     )
     $utf8 = [System.Text.UTF8Encoding]::new($false)
     $runningText = ''
@@ -807,9 +820,28 @@ function Get-PSCatToolsFolderAudit {
     if (([string]$Folder.RunningPath).Length -gt 0) { $runningText = [System.IO.File]::ReadAllText([string]$Folder.RunningPath, $utf8) }
     if (([string]$Folder.StartupPath).Length -gt 0) { $startupText = [System.IO.File]::ReadAllText([string]$Folder.StartupPath, $utf8) }
     $lines = @(ConvertTo-PSCatToolsConfigLine -Text $runningText)
-    $isPanos = Test-PSCatToolsPanosConfig -Text $runningText
-    $secrets = @(Get-PSCatToolsConfigSecret -Line $lines)
-    $findings = @(Get-PSCatToolsConfigFinding -Line $lines -Secret $secrets)
+    # Which rules: by the platform the backup recorded; for a folder without one, by what the text looks like.
+    $platform = ''
+    if ($null -ne $Folder.PSObject.Properties['Platform']) { $platform = [string]$Folder.Platform }
+    $rules = ''
+    $rulesFrom = 'Text'
+    if (($platform.Length -gt 0) -and ($null -ne $PlatformAudit)) {
+        foreach ($key in @($PlatformAudit.Keys)) {
+            if (([string]$key -ceq $platform) -and ($script:PlatformAuditTypes -ccontains [string]$PlatformAudit[$key])) { $rules = [string]$PlatformAudit[$key]; $rulesFrom = 'Platform' }
+        }
+    }
+    if ($rules.Length -eq 0) { $rules = if (Test-PSCatToolsPanosConfig -Text $runningText) { 'PanosFile' } else { 'Cisco' } }
+    $isPanos = ($rules -ceq 'PanosFile')
+    $secrets = @()
+    $findings = @()
+    if ($rules -ceq 'Cisco') {
+        $secrets = @(Get-PSCatToolsConfigSecret -Line $lines)
+        $findings = @(Get-PSCatToolsConfigFinding -Line $lines -Secret $secrets)
+    }
+    if ($rules -ceq 'None') {
+        # The platform file says that none of the checks fits this kind of configuration.
+        $findings = @([pscustomobject]@{ Id = 'NOCHECK'; Level = 'Low'; Title = ("Configuration of platform {0}: the secret and weak-setting checks were not applied" -f $platform); Lines = ''; Advice = 'These checks know Cisco IOS, IOS-XE and NX-OS syntax only. The file was saved; review it with the tools of the device.' })
+    }
     if ($isPanos) {
         # The secret and weak-setting rules know Cisco syntax. On a PAN-OS configuration they would only produce noise.
         $secrets = @()
@@ -846,6 +878,9 @@ function Get-PSCatToolsFolderAudit {
         Secrets      = $secrets
         Findings     = $findings
         PanOs        = $isPanos
+        Platform     = $platform
+        Rules        = $rules
+        RulesFrom    = $rulesFrom
     }
 }
 
@@ -856,6 +891,8 @@ function Get-PSCatToolsFleetAudit {
     .DESCRIPTION
         With DeviceName (the inventory names), a device with no backup folder is returned with HasConfig false, and folders
         of other devices are left out. A folder marked as renamed is used only when the device has no other folder.
+        PlatformAudit (from Get-PSCatToolsPlatformAudit) chooses the rules by the platform each backup recorded; see
+        Get-PSCatToolsFolderAudit.
     #>
     [CmdletBinding()]
     [OutputType([object[]])]
@@ -863,12 +900,13 @@ function Get-PSCatToolsFleetAudit {
         [Parameter(Mandatory = $true)][string]$BackupRoot,
         [AllowEmptyCollection()][string[]]$DeviceName = @(),
         [ValidateRange(0, 36500)][int]$StaleDays = 2,
-        [datetime]$NowUtc = [datetime]::UtcNow
+        [datetime]$NowUtc = [datetime]::UtcNow,
+        [AllowNull()][System.Collections.IDictionary]$PlatformAudit = $null
     )
     $folders = @(Get-PSCatToolsBackupFolder -BackupRoot $BackupRoot)
     $results = [System.Collections.Generic.List[object]]::new()
     if ($DeviceName.Count -eq 0) {
-        foreach ($folder in $folders) { $results.Add((Get-PSCatToolsFolderAudit -Folder $folder -StaleDays $StaleDays -NowUtc $NowUtc)) }
+        foreach ($folder in $folders) { $results.Add((Get-PSCatToolsFolderAudit -Folder $folder -StaleDays $StaleDays -NowUtc $NowUtc -PlatformAudit $PlatformAudit)) }
         return $results.ToArray()
     }
     foreach ($name in $DeviceName) {
@@ -878,10 +916,10 @@ function Get-PSCatToolsFleetAudit {
         # The folder that was backed up most recently is the switch's current one.
         $chosen = @($own | Sort-Object -Property @{ Expression = { if ($null -ne $_.LastCheckUtc) { [datetime]$_.LastCheckUtc } elseif ($null -ne $_.StoredUtc) { [datetime]$_.StoredUtc } else { [datetime]::MinValue } }; Descending = $true } | Select-Object -First 1)
         if ($chosen.Count -eq 0) {
-            $results.Add([pscustomobject]@{ Device = $name; Folder = ''; RenamedTo = ''; HasConfig = $false; LastCheckUtc = $null; StoredUtc = $null; AgeDays = $null; Overdue = $false; Header = (Get-PSCatToolsConfigHeader -Text ''); Unsaved = [pscustomobject]@{ State = 'NotKnown'; OnlyRunning = @(); OnlyStartup = @() }; Secrets = @(); Findings = @() })
+            $results.Add([pscustomobject]@{ Platform = ''; Rules = ''; RulesFrom = ''; Device = $name; Folder = ''; RenamedTo = ''; HasConfig = $false; LastCheckUtc = $null; StoredUtc = $null; AgeDays = $null; Overdue = $false; Header = (Get-PSCatToolsConfigHeader -Text ''); Unsaved = [pscustomobject]@{ State = 'NotKnown'; OnlyRunning = @(); OnlyStartup = @() }; Secrets = @(); Findings = @() })
             continue
         }
-        $audit = Get-PSCatToolsFolderAudit -Folder $chosen[0] -StaleDays $StaleDays -NowUtc $NowUtc
+        $audit = Get-PSCatToolsFolderAudit -Folder $chosen[0] -StaleDays $StaleDays -NowUtc $NowUtc -PlatformAudit $PlatformAudit
         $audit.Device = $name
         $results.Add($audit)
     }
@@ -1220,12 +1258,19 @@ function Read-PSCatToolsPlatformFile {
     elseif (($hint -isnot [string]) -or ($hint.Length -gt 200) -or ($hint -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('Hint must be one line of text, at most 200 characters.'); $hint = '' }
 
     # ---- Defaults
-    $defaults = [ordered]@{ CredentialSecretName = ''; Group = '' }
+    # What the menu and the setup suggest for a new device of this platform: the name its login is saved under, its group,
+    # and what the account must be able to do (LoginNote; shown when the login is asked for).
+    $defaults = [ordered]@{ CredentialSecretName = ''; Group = ''; LoginNote = '' }
     $defaultsRaw = Get-PSCatToolsPlatformValue -Table $document -Name 'Defaults'
     if ($null -ne $defaultsRaw) {
         if ($defaultsRaw -isnot [System.Collections.IDictionary]) { $problems.Add('Defaults must be a JSON object.') }
         else {
-            Test-PSCatToolsPlatformKey -Table $defaultsRaw -Allowed @('CredentialSecretName', 'Group') -Where 'Defaults' -Problems $problems
+            Test-PSCatToolsPlatformKey -Table $defaultsRaw -Allowed @('CredentialSecretName', 'Group', 'LoginNote') -Where 'Defaults' -Problems $problems
+            $loginNote = Get-PSCatToolsPlatformValue -Table $defaultsRaw -Name 'LoginNote'
+            if ($null -ne $loginNote) {
+                if (($loginNote -isnot [string]) -or [string]::IsNullOrWhiteSpace($loginNote) -or ($loginNote.Length -gt 600) -or ($loginNote -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('Defaults.LoginNote must be one line of text, at most 600 characters.') }
+                else { $defaults['LoginNote'] = $loginNote }
+            }
             $secretName = Get-PSCatToolsPlatformValue -Table $defaultsRaw -Name 'CredentialSecretName'
             if ($null -ne $secretName) {
                 if (($secretName -isnot [string]) -or (-not ($secretName -cmatch $script:PlatformSecretNamePattern))) { $problems.Add("Defaults.CredentialSecretName must be a plain name (ASCII letters, digits, '.', '_', '-'; at most 128 characters).") }
@@ -1661,10 +1706,79 @@ function Get-PSCatToolsPlatformCommand {
     return $rows.ToArray()
 }
 
+function Get-PSCatToolsPlatformAudit {
+    <#
+    .SYNOPSIS
+        Platform name -> the rules the saved-config check applies to a configuration of that platform: Cisco, PanosFile or None.
+    .DESCRIPTION
+        Read-only. One entry per platform file that can be used (the files that come with the tool and your approved own
+        files). The names are compared exactly. Pass the result as -PlatformAudit to Get-PSCatToolsFleetAudit or
+        Get-PSCatToolsFolderAudit.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory = $true)][string]$ToolRoot,
+        [AllowEmptyString()][string]$ConfigPath = ''
+    )
+    $map = [hashtable]::new([System.StringComparer]::Ordinal)
+    foreach ($record in @(Get-PSCatToolsPlatform -ToolRoot $ToolRoot -ConfigPath $ConfigPath)) {
+        if ($record.Usable -and ($null -ne $record.Definition)) { $map[[string]$record.Name] = [string]$record.Definition['Audit'] }
+    }
+    return $map
+}
+
+function Get-PSCatToolsPlatformSummary {
+    <#
+    .SYNOPSIS
+        One row per platform file for the menu, the setup and the checks: its name and state, and what is suggested for a new device.
+    .DESCRIPTION
+        Read-only. For a file that can be read: DisplayName, Hint, LoginName (the name suggested for the saved login of a
+        device of this platform: Defaults.CredentialSecretName, or '<platform name>-Cred' when the file names none), Group
+        (Defaults.Group or ''), LoginNote (what the account must be able to do: Defaults.LoginNote, or a sentence that names
+        the command for the configuration backup) and Commands (Get-PSCatToolsPlatformCommand). For a file that is not
+        valid these are empty and Problems says why. State and Usable are those of Get-PSCatToolsPlatform.
+    #>
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory = $true)][string]$ToolRoot,
+        [AllowEmptyString()][string]$ConfigPath = ''
+    )
+    $rows = [System.Collections.Generic.List[object]]::new()
+    foreach ($record in @(Get-PSCatToolsPlatform -ToolRoot $ToolRoot -ConfigPath $ConfigPath)) {
+        $row = [ordered]@{
+            Name = [string]$record.Name; FileName = [string]$record.FileName; Path = [string]$record.Path; Source = [string]$record.Source; State = [string]$record.State
+            Usable = [bool]$record.Usable; Stray = [bool]$record.Stray; Sha256 = [string]$record.Sha256; Problems = [string[]]@($record.Problems); Notes = [string[]]@($record.Notes)
+            DisplayName = ''; Hint = ''; LoginName = ''; Group = ''; LoginNote = ''; AllowAnyShow = $false; Commands = @()
+        }
+        if ($null -ne $record.Definition) {
+            $definition = $record.Definition
+            $row['DisplayName'] = [string]$definition['DisplayName']
+            $row['Hint'] = [string]$definition['Hint']
+            $loginName = [string]$definition['Defaults']['CredentialSecretName']
+            if ($loginName.Length -eq 0) {
+                $stem = [string]$record.Name
+                if ($stem.Length -gt 59) { $stem = $stem.Substring(0, 59).TrimEnd('.', '_', '-') }
+                $loginName = $stem + '-Cred'
+            }
+            $row['LoginName'] = $loginName
+            $row['Group'] = [string]$definition['Defaults']['Group']
+            $loginNote = [string]$definition['Defaults']['LoginNote']
+            if ($loginNote.Length -eq 0) { $loginNote = "The account must be allowed to run `"$([string]$definition['Backup']['RunningConfig'])`" on the device." }
+            $row['LoginNote'] = $loginNote
+            $row['AllowAnyShow'] = [bool]$definition['AllowAnyShow']
+            $row['Commands'] = @(Get-PSCatToolsPlatformCommand -Definition $definition)
+        }
+        $rows.Add([pscustomobject]$row)
+    }
+    return $rows.ToArray()
+}
+
 #endregion Platform plug-ins
 
 Export-ModuleMember -Function Expand-PSCatToolsPath, Test-PSCatToolsUnsetVariable, Get-PSCatToolsTextProblem, Test-PSCatToolsPlaceholder, Resolve-PSCatToolsDataPath, Get-PSCatToolsDataPath,
     ConvertTo-PSCatToolsConfigLine, Test-PSCatToolsPanosConfig, Get-PSCatToolsPanosFileCheck, Get-PSCatToolsSecretStorage, Get-PSCatToolsConfigSecret, Hide-PSCatToolsConfigSecret, Get-PSCatToolsConfigHeader,
     Compare-PSCatToolsSavedConfig, Get-PSCatToolsConfigFinding, Get-PSCatToolsBackupFolder, Get-PSCatToolsFolderAudit, Get-PSCatToolsFleetAudit, Find-PSCatToolsConfigText,
     Get-PSCatToolsConfigPromptPattern, Get-PSCatToolsReportItem, Get-PSCatToolsPlatformFolder, Split-PSCatToolsPromptPattern, Get-PSCatToolsPromptRegexText, Read-PSCatToolsPlatformFile,
-    Get-PSCatToolsPlatformApproval, Get-PSCatToolsPlatform, Get-PSCatToolsPlatformCommand
+    Get-PSCatToolsPlatformApproval, Get-PSCatToolsPlatform, Get-PSCatToolsPlatformCommand, Get-PSCatToolsPlatformSummary, Get-PSCatToolsPlatformAudit

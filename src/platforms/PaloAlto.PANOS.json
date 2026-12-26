@@ -6,7 +6,8 @@
   "Hint": "Palo Alto Networks firewall (PAN-OS)",
   "Defaults": {
     "CredentialSecretName": "PanOS-Cred",
-    "Group": "Firewalls"
+    "Group": "Firewalls",
+    "LoginNote": "This is the login of the firewall. The account must be allowed to run \"show config running\" on it."
   },
   "Session": {
     "_why": "The prompt is user@host>. A prompt that ends in # is configuration mode on PAN-OS ('admin@fw#', 'admin@fw(active)#'), so it sets off the alarm.",

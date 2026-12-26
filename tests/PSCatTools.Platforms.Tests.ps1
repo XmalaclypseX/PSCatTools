@@ -631,3 +631,204 @@ Describe 'the read-only guard and the rules of a platform' {
         { Get-TestProfile -Device (& $make @{ DisablePagingCommand = 'set cli pager off' }) -Settings $settings } | Should -Throw -ExpectedMessage "*must be 'terminal length 0'*"
     }
 }
+
+Describe 'the other scripts read the platform list from the loader' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'PSCatTools.TestDevice.ps1')
+        $script:SourceRoot6 = (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
+        function Copy-ToolWithExample {
+            # A copy of the tool folder with one more platform file, listed in the copy's SHA256SUMS.txt as a release would
+            # list it. No script in the copy is changed.
+            $target = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            Copy-Item -LiteralPath $script:SourceRoot6 -Destination $target -Recurse
+            $definition = New-ExampleDefinition
+            $definition['Defaults']['LoginNote'] = 'The account must be allowed to run "show running-config" on the example device.'
+            $definition['Audit'] = 'None'
+            $path = Write-PlatformFile -Folder (Join-Path $target 'platforms') -Definition $definition
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            [System.IO.File]::AppendAllText((Join-Path $target 'SHA256SUMS.txt'), "$hash  platforms/Example.OS.json`n")
+            return $target
+        }
+        function Import-ScriptFunction {
+            # Loads named functions of a script through the AST: the script's own code never runs.
+            param([string]$Path, [string[]]$Name)
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+            return @($ast.FindAll({ ($args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst]) -and ($args[0].Name -in $Name) }, $true) | ForEach-Object { $_.Extent.Text })
+        }
+        function New-BackupFolder {
+            # One backup folder as the tool leaves it: Current\running-config.txt and last-backup.json.
+            param([string]$Root, [string]$Name, [string]$Text, [string]$Platform = '')
+            $folder = Join-Path $Root $Name
+            [void][System.IO.Directory]::CreateDirectory((Join-Path $folder 'Current'))
+            [System.IO.File]::WriteAllText((Join-Path $folder 'Current/running-config.txt'), $Text)
+            $last = [ordered]@{ Device = $Name; Folder = $Name; CheckedUtc = '2026-12-01T03:00:00.0000000Z'; Status = 'Unchanged'; FileStamp = '20261201-030000' }
+            if ($Platform.Length -gt 0) { $last['Platform'] = $Platform }
+            [System.IO.File]::WriteAllText((Join-Path $folder 'last-backup.json'), (ConvertTo-Json -InputObject ([pscustomobject]$last)))
+        }
+        $script:CiscoText = "!`nhostname SW-1`n!`nenable password 0 made-up-secret-1`n!`nline vty 0 4`n transport input telnet`n!`nend`n"
+        $script:PanosText = "config {`n  mgt-config {`n  }`n  devices {`n    localhost.localdomain {`n      deviceconfig {`n      }`n    }`n  }`n}`n"
+    }
+
+    It 'gives one summary row per platform file: name, state, hint and what is suggested for a new device' {
+        $rows = @(Get-PSCatToolsPlatformSummary -ToolRoot $script:SourceRoot6)
+        @($rows | ForEach-Object { '{0}|{1}|{2}|{3}|{4}' -f $_.Name, $_.State, $_.Usable, $_.LoginName, $_.Group }) | Should -Be @(
+            'Cisco.IOS|Shipped|True|Cisco-IOS-Cred|', 'Cisco.IOSXE|Shipped|True|Cisco-IOS-Cred|', 'Cisco.NXOS|Shipped|True|Cisco-IOS-Cred|', 'PaloAlto.PANOS|Shipped|True|PanOS-Cred|Firewalls')
+        @($rows | ForEach-Object { $_.Hint }) | Should -Be @('IOS 15.x', 'IOS-XE 16.x or 17.x (for example Catalyst 9000)', 'Nexus', 'Palo Alto Networks firewall (PAN-OS)')
+        foreach ($row in $rows) { $row.LoginNote.Length | Should -BeGreaterThan 40; @($row.Commands).Count | Should -BeGreaterThan 5 }
+    }
+    It 'suggests a login name made from the platform name, and a sentence about the backup command, when a file names neither' {
+        $root = New-PlatformRoot
+        $definition = New-ExampleDefinition
+        $definition['Defaults'] = [ordered]@{}
+        $path = Write-PlatformFile -Folder $root.Shipped -Definition $definition
+        [System.IO.File]::WriteAllText((Join-Path $root.Tool 'SHA256SUMS.txt'), ("{0}  platforms/Example.OS.json`n" -f (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash))
+        $row = @(Get-PSCatToolsPlatformSummary -ToolRoot $root.Tool)[0]
+        $row.State | Should -Be 'Shipped'
+        $row.LoginName | Should -BeExactly 'Example.OS-Cred'
+        $row.Group | Should -BeExactly ''
+        $row.LoginNote | Should -BeExactly 'The account must be allowed to run "show running-config" on the device.'
+    }
+    It 'refuses a login note that is not one line of text' -ForEach @(
+        @{ Value = "two`nlines" }, @{ Value = '' }, @{ Value = ('x' * 601) }, @{ Value = 5 }
+    ) {
+        $record = Read-Changed -Change { param($d) $d['Defaults']['LoginNote'] = $Value }.GetNewClosure()
+        $record.Valid | Should -BeFalse
+        ($record.Problems -join ' ') | Should -Match 'Defaults\.LoginNote must be one line of text'
+    }
+
+    It 'offers a platform in the menu when its file is added, with its login name, group and note, and changes no script for it' {
+        $copy = Copy-ToolWithExample
+        foreach ($text in @(Import-ScriptFunction -Path (Join-Path $copy 'Manage-PSCatToolsDevices.ps1') -Name 'Read-PlatformList', 'Get-PlatformText', 'Get-DefaultSecretName', 'Get-PreferredGroup')) { . ([scriptblock]::Create($text)) }
+        $script:Platforms = @(); $script:KnownVendors = @()
+        Read-PlatformList -ToolRoot $copy | Should -BeExactly ''
+        $script:KnownVendors -join ',' | Should -BeExactly 'Cisco.IOS,Cisco.IOSXE,Cisco.NXOS,Example.OS,PaloAlto.PANOS'
+        Get-DefaultSecretName -Vendor 'Example.OS' | Should -BeExactly 'Example-Cred'
+        (Get-PreferredGroup -Vendor 'Example.OS' -GroupNames 'Access-Switches', 'firewalls' -Fallback 'Access-Switches') -join ',' | Should -BeExactly 'firewalls'
+        Get-PlatformText -Vendor 'Example.OS' -Field 'LoginNote' | Should -BeExactly 'The account must be allowed to run "show running-config" on the example device.'
+        Get-PlatformText -Vendor 'Example.OS' -Field 'Hint' | Should -BeExactly "Run 'show version'; the first line says Example OS"
+        # a platform without a usable file: the answers the menu gave before there were platform files
+        Get-DefaultSecretName -Vendor 'Not.There' | Should -BeExactly 'Cisco-IOS-Cred'
+        @(Get-PreferredGroup -Vendor 'Not.There' -GroupNames 'Firewalls' -Fallback 'G1') | Should -Be @('G1')
+        Get-PlatformText -Vendor 'Not.There' -Field 'LoginNote' | Should -Match 'allowed to show the whole configuration'
+    }
+    It 'tells the menu what went wrong when no platform file can be read, and then offers no platform' {
+        foreach ($text in @(Import-ScriptFunction -Path (Join-Path $script:SourceRoot6 'Manage-PSCatToolsDevices.ps1') -Name 'Read-PlatformList')) { . ([scriptblock]::Create($text)) }
+        $script:Platforms = @('x'); $script:KnownVendors = @('x')
+        Read-PlatformList -ToolRoot (Join-Path $TestDrive 'no-such-tool-folder') | Should -Match "no platform file could be read|platforms"
+        @($script:KnownVendors).Count | Should -Be 0
+    }
+    It 'offers the added platform in the first-time setup, as number 4, and takes its login name' {
+        $copy = Copy-ToolWithExample
+        foreach ($text in @(Import-ScriptFunction -Path (Join-Path $copy 'Initialize-PSCatTools.ps1') -Name 'Get-PlatformText', 'Resolve-EntryChoice')) { . ([scriptblock]::Create($text)) }
+        $rows = @(Get-PSCatToolsPlatformSummary -ToolRoot $copy | Where-Object { $_.Usable })
+        $names = [string[]]@($rows | ForEach-Object { [string]$_.Name })
+        Resolve-EntryChoice -Name $names -Answer '4' | Should -BeExactly 'Example.OS'
+        Resolve-EntryChoice -Name $names -Answer '5' | Should -BeExactly 'PaloAlto.PANOS'
+        Resolve-EntryChoice -Name $names -Answer 'example.os' | Should -BeExactly 'Example.OS'
+        Get-PlatformText -Platform 'Example.OS' -Rows $rows -Field 'LoginName' | Should -BeExactly 'Example-Cred'
+        Get-PlatformText -Platform 'Example.OS' -Rows $rows -Field 'Group' | Should -BeExactly 'Firewalls'
+        Get-PlatformText -Platform 'example.os' -Rows $rows -Field 'LoginName' | Should -BeExactly ''
+        Get-PlatformText -Platform 'Example.OS' -Rows @() -Field 'LoginName' | Should -BeExactly ''
+    }
+    It 'lists the added platform in the prerequisites check and accepts a device of that platform' {
+        $copy = Copy-ToolWithExample
+        $config = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void][System.IO.Directory]::CreateDirectory($config)
+        foreach ($name in 'settings.json', 'activities.json') { Copy-Item -LiteralPath (Join-Path $copy $name) -Destination $config }
+        $inventory = '{ "Groups": [], "Devices": [ { "Name": "EX-1", "Address": "192.0.2.61", "VendorProfile": "Example.OS", "Port": 22, "CredentialSecretName": "Example-Cred", "Enabled": true }, { "Name": "ODD-1", "Address": "192.0.2.62", "VendorProfile": "Unknown.OS", "Port": 22, "CredentialSecretName": "Example-Cred", "Enabled": true } ] }'
+        [System.IO.File]::WriteAllText((Join-Path $config 'inventory.json'), $inventory)
+        # the script prints one table; it is read here as text, one row per line
+        $table = (& (Join-Path $copy 'Get-PSCatToolsPrereqs.ps1') -ConfigPath $config 6>$null | Out-String -Width 500)
+        $lines = @($table -split "`r?`n")
+        @($lines | Where-Object { $_ -match '^Platforms\s' }).Count | Should -Be 5
+        @($lines | Where-Object { $_ -match '^Platforms\s+Example\.OS\s+PASS\s+comes with the tool \(platforms\\Example\.OS\.json\): Example firewall' }).Count | Should -Be 1
+        $own = @($lines | Where-Object { $_ -match '^Inventory\s+EX-1\s' })
+        $own.Count | Should -Be 1
+        $own[0] | Should -Match '^Inventory\s+EX-1\s+PASS\s'
+        $own[0] | Should -Not -Match 'PROBLEMS'
+        $odd = @($lines | Where-Object { $_ -match '^Inventory\s+ODD-1\s' })
+        $odd.Count | Should -Be 1
+        $odd[0] | Should -Match "^Inventory\s+ODD-1\s+FAIL\s.*VendorProfile 'Unknown\.OS' is not one of Cisco\.IOS, Cisco\.IOSXE, Cisco\.NXOS, Example\.OS, PaloAlto\.PANOS"
+        $table | Should -Match 'read-only; nothing was changed'
+    }
+
+    It 'records the platform of the device in last-backup.json' {
+        foreach ($platform in 'ios', 'panos') {
+            $run = Invoke-TestRun -Platform $platform -ActivityName 'Backup.Running'
+            @($run.Results).Count | Should -BeGreaterThan 0
+            @($run.Results | ForEach-Object { [string]$_.Status }) | Should -Be @('FirstBackup') -Because $platform
+            $lastFile = @(Get-ChildItem -LiteralPath $run.Root -Recurse -Filter 'last-backup.json')
+            $lastFile.Count | Should -Be 1
+            $last = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($lastFile[0].FullName))
+            $last.Platform | Should -BeExactly $run.Device.VendorProfile
+            @($last.PSObject.Properties.Name) | Should -Be @('Device', 'Folder', 'CheckedUtc', 'Status', 'FileStamp', 'Platform')
+        }
+    }
+    It 'gives the saved-config check the rules of each usable platform file' {
+        $map = Get-PSCatToolsPlatformAudit -ToolRoot $script:SourceRoot6
+        @($map.Keys | Sort-Object) | Should -Be @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')
+        $map['Cisco.IOS'] | Should -BeExactly 'Cisco'
+        $map['Cisco.NXOS'] | Should -BeExactly 'Cisco'
+        $map['PaloAlto.PANOS'] | Should -BeExactly 'PanosFile'
+        $map.ContainsKey('cisco.ios') | Should -BeFalse
+        (Get-PSCatToolsPlatformAudit -ToolRoot (Copy-ToolWithExample))['Example.OS'] | Should -BeExactly 'None'
+    }
+    It 'chooses the rules of a saved config by the platform its backup recorded' {
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-BackupFolder -Root $root -Name 'A-CISCO' -Text $script:CiscoText -Platform 'Cisco.IOS'
+        New-BackupFolder -Root $root -Name 'B-PANOS' -Text $script:PanosText -Platform 'PaloAlto.PANOS'
+        New-BackupFolder -Root $root -Name 'C-EXAMPLE' -Text $script:CiscoText -Platform 'Example.OS'
+        # a firewall whose saved text holds nothing the guess looks for: the recorded platform still decides
+        New-BackupFolder -Root $root -Name 'D-PANOS-ODD' -Text "config {`n  shared {`n  }`n}`n" -Platform 'PaloAlto.PANOS'
+        $map = Get-PSCatToolsPlatformAudit -ToolRoot (Copy-ToolWithExample)
+        $audits = @(Get-PSCatToolsFleetAudit -BackupRoot $root -StaleDays 0 -PlatformAudit $map)
+        @($audits | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Folder, $_.Platform, $_.Rules, $_.RulesFrom }) | Should -Be @(
+            'A-CISCO|Cisco.IOS|Cisco|Platform', 'B-PANOS|PaloAlto.PANOS|PanosFile|Platform', 'C-EXAMPLE|Example.OS|None|Platform', 'D-PANOS-ODD|PaloAlto.PANOS|PanosFile|Platform')
+        @($audits[0].Secrets).Count | Should -BeGreaterThan 0
+        @($audits[0].Findings).Count | Should -BeGreaterThan 0
+        $audits[1].PanOs | Should -BeTrue
+        @($audits[1].Secrets).Count | Should -Be 0
+        @($audits[1].Findings | ForEach-Object { $_.Id }) | Should -Be @('PANOS')
+        # the platform file says None: no Cisco rule is applied to that text, and the result says so once
+        @($audits[2].Secrets).Count | Should -Be 0
+        @($audits[2].Findings | ForEach-Object { $_.Id }) | Should -Be @('NOCHECK')
+        $audits[2].Findings[0].Title | Should -Match 'platform Example\.OS: the secret and weak-setting checks were not applied'
+        $audits[2].PanOs | Should -BeFalse
+        $audits[3].PanOs | Should -BeTrue
+        @($audits[3].Findings | ForEach-Object { $_.Id }) | Should -Contain 'PANOS'
+    }
+    It 'keeps the guess from the text for a folder of an older backup, for a platform it does not know, and without a list' {
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-BackupFolder -Root $root -Name 'A-OLD-CISCO' -Text $script:CiscoText
+        New-BackupFolder -Root $root -Name 'B-OLD-PANOS' -Text $script:PanosText
+        New-BackupFolder -Root $root -Name 'C-GONE' -Text $script:PanosText -Platform 'Removed.OS'
+        New-BackupFolder -Root $root -Name 'D-CASE' -Text $script:CiscoText -Platform 'paloalto.panos'
+        $map = Get-PSCatToolsPlatformAudit -ToolRoot $script:SourceRoot6
+        $withMap = @(Get-PSCatToolsFleetAudit -BackupRoot $root -StaleDays 0 -PlatformAudit $map)
+        @($withMap | ForEach-Object { '{0}|{1}|{2}' -f $_.Folder, $_.Rules, $_.RulesFrom }) | Should -Be @('A-OLD-CISCO|Cisco|Text', 'B-OLD-PANOS|PanosFile|Text', 'C-GONE|PanosFile|Text', 'D-CASE|Cisco|Text')
+        $without = @(Get-PSCatToolsFleetAudit -BackupRoot $root -StaleDays 0)
+        @($without | ForEach-Object { '{0}|{1}|{2}' -f $_.Folder, $_.Rules, $_.RulesFrom }) | Should -Be @('A-OLD-CISCO|Cisco|Text', 'B-OLD-PANOS|PanosFile|Text', 'C-GONE|PanosFile|Text', 'D-CASE|Cisco|Text')
+        # a list with a value that is not one of the three rule names is not followed
+        $odd = @(Get-PSCatToolsFleetAudit -BackupRoot $root -StaleDays 0 -PlatformAudit @{ 'Removed.OS' = 'Everything' })
+        @($odd | Where-Object Folder -eq 'C-GONE')[0].RulesFrom | Should -Be 'Text'
+        # a device that was never backed up still gets a row, with no rules
+        $never = @(Get-PSCatToolsFleetAudit -BackupRoot $root -DeviceName ([string[]]@('NEVER-1')) -StaleDays 0 -PlatformAudit $map)
+        $never[0].HasConfig | Should -BeFalse
+        $never[0].Rules | Should -BeExactly ''
+    }
+    It 'gives the same findings for a Cisco config with and without the recorded platform' {
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        New-BackupFolder -Root $root -Name 'A-NEW' -Text $script:CiscoText -Platform 'Cisco.IOSXE'
+        New-BackupFolder -Root $root -Name 'B-OLD' -Text $script:CiscoText
+        $audits = @(Get-PSCatToolsFleetAudit -BackupRoot $root -StaleDays 0 -PlatformAudit (Get-PSCatToolsPlatformAudit -ToolRoot $script:SourceRoot6))
+        (ConvertTo-Json -InputObject @($audits[0].Findings) -Depth 4) | Should -BeExactly (ConvertTo-Json -InputObject @($audits[1].Findings) -Depth 4)
+        (ConvertTo-Json -InputObject @($audits[0].Secrets) -Depth 4) | Should -BeExactly (ConvertTo-Json -InputObject @($audits[1].Secrets) -Depth 4)
+    }
+    It 'passes the platform list to the saved-config check in the tool and in the check script' {
+        $toolText = [System.IO.File]::ReadAllText((Join-Path $script:SourceRoot6 'Invoke-PSCatToolsReadOnly.ps1'))
+        $toolText | Should -Match 'Get-PSCatToolsFleetAudit -BackupRoot \(\[string\]\$settings\.Paths\.BackupRoot\) -DeviceName \$enabledNames -StaleDays \(\[int\]\$settings\.Report\.StaleBackupDays\) -PlatformAudit \$platformAudit'
+        $checkText = [System.IO.File]::ReadAllText((Join-Path $script:SourceRoot6 'Get-PSCatToolsConfigAudit.ps1'))
+        $checkText | Should -Match '\$platformAudit = Get-PSCatToolsPlatformAudit -ToolRoot \$PSScriptRoot'
+        $checkText | Should -Match 'Get-PSCatToolsFleetAudit -BackupRoot \$backupRoot -StaleDays \$staleDays -PlatformAudit \$platformAudit'
+    }
+}

@@ -210,7 +210,12 @@ try {
         $script:ExitCode = 0
     }
     else {
-        $audits = @(Get-PSCatToolsFleetAudit -BackupRoot $backupRoot -StaleDays $staleDays)
+        # The rules for each saved config go by the platform its backup recorded (last-backup.json, from release 1.1 on),
+        # looked up in the platform files; a folder without a recorded platform is judged from its text.
+        $platformAudit = $null
+        try { $platformAudit = Get-PSCatToolsPlatformAudit -ToolRoot $PSScriptRoot }
+        catch { Write-AuditLine ("Note: the platform files could not be read ({0}), so every saved config is judged from its text." -f $_.Exception.Message) }
+        $audits = @(Get-PSCatToolsFleetAudit -BackupRoot $backupRoot -StaleDays $staleDays -PlatformAudit $platformAudit)
         if ($PSBoundParameters.ContainsKey('Device')) {
             $audits = @($audits | Where-Object { $audit = $_; @($Device | Where-Object { ([string]$audit.Device -like $_) -or ([string]$audit.Folder -like $_) }).Count -gt 0 })
         }
@@ -231,8 +236,9 @@ try {
         $shownFindings = @($allFindings | Where-Object { [array]::IndexOf($order, [string]$_.Level) -ge $minimum })
         # A folder kept under a switch's old name is listed, but it is not expected to be backed up or saved any more.
         $unsavedAudits = @($withConfig | Where-Object { ([string]$_.Unsaved.State -eq 'Unsaved') -and (([string]$_.RenamedTo).Length -eq 0) })
-        # A PAN-OS firewall has no startup-config: 'not known' with the advice to switch it on would be wrong for it.
-        $unknownSaved = @($withConfig | Where-Object { ([string]$_.Unsaved.State -eq 'NotKnown') -and (([string]$_.RenamedTo).Length -eq 0) -and (-not [bool]$_.PanOs) })
+        # A PAN-OS firewall has no startup-config: 'not known' with the advice to switch it on would be wrong for it. The
+        # same holds for every platform whose configuration is not checked with the Cisco rules.
+        $unknownSaved = @($withConfig | Where-Object { ([string]$_.Unsaved.State -eq 'NotKnown') -and (([string]$_.RenamedTo).Length -eq 0) -and ([string]$_.Rules -ceq 'Cisco') })
         $overdue = @($withConfig | Where-Object { $_.Overdue })
 
         Write-AuditLine "PSCatTools saved-config audit (offline: no switch was contacted, no secret value is shown)"

@@ -12,6 +12,9 @@ BeforeAll {
     foreach ($fn in $functions) { . ([scriptblock]::Create($fn.Extent.Text)) }
     Set-StrictMode -Version 3.0
     $script:SetupText = [System.IO.File]::ReadAllText($script:SetupPath)
+    # the platforms the setup offers: read from the platform files, as the script does after it has imported the module
+    Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
+    $script:PlatformRows = @(Get-PSCatToolsPlatformSummary -ToolRoot (Join-Path $PSScriptRoot '../src') | Where-Object { $_.Usable })
 }
 
 Describe 'first-time setup, part 2: choosing the entry for the first device' {
@@ -446,8 +449,7 @@ Describe 'first-time setup, part 2: nothing is changed before the questions' {
         [regex]::Matches($script:SetupText, [regex]::Escape('$targetAddress = $chosenAddress')).Count | Should -Be 1
         [regex]::Matches($script:SetupText, [regex]::Escape("@{ Name = 'Address'; New = `$targetAddress }")).Count | Should -Be 1
         [regex]::Matches($script:SetupText, [regex]::Escape("-eq `$targetName) { `$targetIndex = `$i }")).Count | Should -Be 1
-        [regex]::Matches($script:SetupText, [regex]::Escape("Account for device '`$nameAfter' (`$entryAddressAfter), privilege level 15.")).Count | Should -Be 1
-        [regex]::Matches($script:SetupText, [regex]::Escape("Account for firewall '`$nameAfter' (`$entryAddressAfter).")).Count | Should -Be 1
+        [regex]::Matches($script:SetupText, [regex]::Escape("Account for device '`$nameAfter' (`$entryAddressAfter). It is stored in vault")).Count | Should -Be 1
     }
 
     It 'warns about a chosen entry that is switched off, before the first change' {
@@ -1019,7 +1021,7 @@ Describe 'first-time setup, part 2: creating the first device when the list is e
 
     It 'asks platform, name and address in that order, after the vault question and before the plan and the first change' {
         $vault = Find-At "Read-SetupLine -Prompt 'Use the existing vault, or delete everything and start new (u/d)'"
-        $platform = Find-At "Read-SetupLine -Prompt 'Platform (1, 2, 3 or 4)'"
+        $platform = Find-At "Read-SetupLine -Prompt 'Platform (number or name)'"
         $name = Find-At "Read-SetupLine -Prompt 'Name of the device'"
         $address = Find-At 'Read-SetupLine -Prompt ("IP address or host name of the device for'
         $plan = Find-At '$configPlans = [System.Collections.Generic.List[object]]::new()'
@@ -1034,13 +1036,31 @@ Describe 'first-time setup, part 2: creating the first device when the list is e
         @{ Answer = '1'; Expected = 'Cisco.IOS' }, @{ Answer = '2'; Expected = 'Cisco.IOSXE' }, @{ Answer = '3'; Expected = 'Cisco.NXOS' }, @{ Answer = 'cisco.nxos'; Expected = 'Cisco.NXOS' }
         @{ Answer = '4'; Expected = 'PaloAlto.PANOS' }, @{ Answer = 'paloalto.panos'; Expected = 'PaloAlto.PANOS' }, @{ Answer = '5'; Expected = '' }, @{ Answer = 'ios'; Expected = '' }, @{ Answer = '0'; Expected = '' }
     ) {
-        Resolve-EntryChoice -Name ([string[]]@('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')) -Answer $Answer | Should -Be $Expected
+        # the numbers are the places in the list the setup reads from the platform files
+        Resolve-EntryChoice -Name ([string[]]@($script:PlatformRows | ForEach-Object { [string]$_.Name })) -Answer $Answer | Should -Be $Expected
     }
 
-    It 'takes the platform names the tool and the menu know' {
+    It 'takes the platform names from the platform files, as the tool and the menu do' {
         $menuText = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/Manage-PSCatToolsDevices.ps1'))
-        $menuText | Should -Match "KnownVendors\s+= @\('Cisco\.IOS', 'Cisco\.IOSXE', 'Cisco\.NXOS', 'PaloAlto\.PANOS'\)"
-        $script:SetupText | Should -Match "\[ValidateSet\('Cisco\.IOS', 'Cisco\.IOSXE', 'Cisco\.NXOS', 'PaloAlto\.PANOS'\)\]\s+\[string\]\`$Platform"
+        $menuText | Should -Match '\$script:Platforms = @\(Get-PSCatToolsPlatformSummary -ToolRoot \$ToolRoot'
+        $menuText | Should -Match '\$script:KnownVendors = @\(\$script:Platforms \| Where-Object \{ \$_\.Usable \}'
+        $script:SetupText | Should -Match '\$script:PlatformRows = @\(Get-PSCatToolsPlatformSummary -ToolRoot \$PSScriptRoot'
+        $script:SetupText | Should -Not -Match 'ValidateSet\([^)]*Cisco'
+        ($script:PlatformRows | ForEach-Object { [string]$_.Name }) -join ',' | Should -BeExactly 'Cisco.IOS,Cisco.IOSXE,Cisco.NXOS,PaloAlto.PANOS'
+    }
+
+    It 'refuses a -Platform that has no platform file, before anything is asked or changed, and takes the spelling of the file' {
+        $check = [regex]::Match($script:SetupText, '(?s)    \$platformGiven = \x27\x27[^\r\n]*\r?\n    if \(\$Platform\.Length -gt 0\) \{\r?\n.*?\r?\n    \}\r?\n').Value
+        $check.Length | Should -BeGreaterThan 200
+        function Invoke-PlatformCheck { param([string]$Platform) . ([scriptblock]::Create($check)); return $platformGiven }
+        Invoke-PlatformCheck -Platform '' | Should -BeExactly ''
+        $script:SetupText | Should -Match '\$newPlatform = \$platformGiven'
+        Invoke-PlatformCheck -Platform 'cisco.nxos' | Should -BeExactly 'Cisco.NXOS'
+        Invoke-PlatformCheck -Platform 'PaloAlto.PANOS' | Should -BeExactly 'PaloAlto.PANOS'
+        { Invoke-PlatformCheck -Platform 'Example.OS' } | Should -Throw -ExpectedMessage "*-Platform 'Example.OS' is not a platform this tool has a file for*Cisco.IOS, Cisco.IOSXE, Cisco.NXOS, PaloAlto.PANOS*This script changed nothing."
+        { Invoke-PlatformCheck -Platform '2' } | Should -Throw -ExpectedMessage '*is not a platform this tool has a file for*'
+        (Find-At '$platformGiven = Resolve-EntryChoice') | Should -BeLessThan (Find-At "Read-SetupLine -Prompt 'Use the existing vault, or delete everything and start new (u/d)'")
+        (Find-At '$platformGiven = Resolve-EntryChoice') | Should -BeLessThan (Find-At 'New-Item -ItemType Directory')
     }
 
     It 'refuses -DeviceName, and a file without a list of switches, before any question' {

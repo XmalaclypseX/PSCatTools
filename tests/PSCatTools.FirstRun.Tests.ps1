@@ -254,8 +254,20 @@ Describe 'run output: warnings, time stamps and hints' {
         $script:Init | Should -Match 'if \(-not \$storeWasReset\) \{ Write-Host "You may now be asked to create'
     }
     It 'says in the setup, the menu and the trust step that the login needs privilege level 15' {
-        [regex]::Matches($script:Init, 'privilege level 15').Count | Should -BeGreaterThan 2
-        [regex]::Matches($script:Menu, 'privilege level 15').Count | Should -BeGreaterThan 1
+        # the sentence is in the platform files of the three Cisco platforms; the setup and the trust step print it
+        Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
+        $rows = @(Get-PSCatToolsPlatformSummary -ToolRoot (Join-Path $PSScriptRoot '../src'))
+        foreach ($name in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS') {
+            $note = [string]@($rows | Where-Object Name -eq $name)[0].LoginNote
+            $note | Should -Match 'privilege level 15 \(admin rights\)' -Because $name
+            $note | Should -Match 'refuses "show running-config"' -Because $name
+        }
+        [string]@($rows | Where-Object Name -eq 'PaloAlto.PANOS')[0].LoginNote | Should -Match 'allowed to run "show config running"'
+        [string]@($rows | Where-Object Name -eq 'PaloAlto.PANOS')[0].LoginNote | Should -Not -Match 'privilege level'
+        $script:Init | Should -Match "Get-PlatformText -Platform \`$loginPlatform -Rows \`$script:PlatformRows -Field 'LoginNote'"
+        $script:Menu | Should -Match "Write-Host \('  ' \+ \(Get-PlatformText -Vendor \(\[string\]\`$View\.VendorProfile\) -Field 'LoginNote'\)\)"
+        [regex]::Matches($script:Init, 'privilege level 15').Count | Should -BeGreaterThan 0   # the introduction still says it
+        [regex]::Matches($script:Menu, 'privilege level 15').Count | Should -BeGreaterThan 0
     }
 }
 
@@ -370,8 +382,11 @@ Describe 'PAN-OS as a platform' {
         Test-PSCatToolsPanosConfig -Text '' | Should -BeFalse
     }
     It 'offers the platform in the menu, the setup, the prerequisite check and the sample jobs' {
+        # the three scripts take the platforms from the platform files; none of them has a list of its own any more
         foreach ($file in 'Manage-PSCatToolsDevices.ps1', 'Initialize-PSCatTools.ps1', 'Get-PSCatToolsPrereqs.ps1') {
-            [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "../src/$file")) | Should -Match "'Cisco\.NXOS', 'PaloAlto\.PANOS'" -Because $file
+            $scriptText = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "../src/$file"))
+            $scriptText | Should -Match 'Get-PSCatToolsPlatformSummary -ToolRoot \$(?:PSScriptRoot|ToolRoot)' -Because $file
+            $scriptText | Should -Not -Match "'Cisco\.(?:IOS|IOSXE|NXOS)'|'PaloAlto\.PANOS'" -Because "$file names no platform in its code"
         }
         # the sample command jobs name a command set, and the platform file of the firewall has a list for each of them
         $jobs = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/activities.json')))
@@ -390,7 +405,10 @@ Describe 'a Firewalls group, and the login for a new credential name' {
     BeforeAll {
         $menuPath = Join-Path $PSScriptRoot '../src/Manage-PSCatToolsDevices.ps1'
         $menuAst = [System.Management.Automation.Language.Parser]::ParseFile($menuPath, [ref]$null, [ref]$null)
-        foreach ($fn in $menuAst.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Test-NewSecretName', 'Get-PreferredGroup' }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+        foreach ($fn in $menuAst.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Test-NewSecretName', 'Get-PreferredGroup', 'Get-PlatformText', 'Read-PlatformList' }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+        Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
+        $script:Platforms = @(); $script:KnownVendors = @()
+        (Read-PlatformList -ToolRoot (Join-Path $PSScriptRoot '../src')) | Should -BeExactly ''
         $script:MenuText = [System.IO.File]::ReadAllText($menuPath)
         $script:Inv = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/inventory.json')))
         $script:Jobs = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/activities.json')))
@@ -450,22 +468,30 @@ Describe 'a firewall and a Cisco switch have logins of their own' {
     BeforeAll {
         $menuPath = Join-Path $PSScriptRoot '../src/Manage-PSCatToolsDevices.ps1'
         $menuAst = [System.Management.Automation.Language.Parser]::ParseFile($menuPath, [ref]$null, [ref]$null)
-        foreach ($fn in $menuAst.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Get-DefaultSecretName' }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+        foreach ($fn in $menuAst.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Get-DefaultSecretName', 'Get-PlatformText', 'Read-PlatformList' }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+        Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
+        $script:Platforms = @(); $script:KnownVendors = @()
+        (Read-PlatformList -ToolRoot (Join-Path $PSScriptRoot '../src')) | Should -BeExactly ''
         $script:MenuText2 = [System.IO.File]::ReadAllText($menuPath)
         $script:InitText2 = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/Initialize-PSCatTools.ps1'))
     }
     It 'suggests PanOS-Cred for a firewall and Cisco-IOS-Cred for everything else' {
         Get-DefaultSecretName -Vendor 'PaloAlto.PANOS' | Should -BeExactly 'PanOS-Cred'
-        foreach ($vendor in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', '') { Get-DefaultSecretName -Vendor $vendor | Should -BeExactly 'Cisco-IOS-Cred' }
+        foreach ($vendor in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', '', 'Some.Other') { Get-DefaultSecretName -Vendor $vendor | Should -BeExactly 'Cisco-IOS-Cred' }
+        $script:KnownVendors -join ',' | Should -BeExactly 'Cisco.IOS,Cisco.IOSXE,Cisco.NXOS,PaloAlto.PANOS'
     }
     It 'takes the suggested login in the menu from devices of the same kind only' {
-        $script:MenuText2 | Should -Match "\(\[string\]\`$_\.VendorProfile -ceq 'PaloAlto\.PANOS'\) -eq \(\`$vendor -ceq 'PaloAlto\.PANOS'\)"
+        # two platforms are of the same kind when their files suggest the same login name
+        $script:MenuText2 | Should -Match '\$kindLogin = Get-DefaultSecretName -Vendor \$vendor'
+        [regex]::Matches($script:MenuText2, [regex]::Escape('Where-Object { (Get-DefaultSecretName -Vendor ([string]$_.VendorProfile)) -ieq $kindLogin }')).Count | Should -Be 2
         $script:MenuText2 | Should -Match '-Fallback \(Get-DefaultSecretName -Vendor \$vendor\)'
+        foreach ($cisco in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS') { (Get-DefaultSecretName -Vendor $cisco) -ieq (Get-DefaultSecretName -Vendor 'PaloAlto.PANOS') | Should -BeFalse }
     }
     It 'stores the login of a first device that is a firewall as PanOS-Cred in the setup, unless a name was given, and before anything is changed' {
-        $set = $script:InitText2.IndexOf("`$CredentialSecretName = 'PanOS-Cred'", [System.StringComparison]::Ordinal)
+        $set = $script:InitText2.IndexOf('$CredentialSecretName = $platformLogin', [System.StringComparison]::Ordinal)
         $set | Should -BeGreaterThan 0
-        $script:InitText2 | Should -Match "\(\`$newPlatform -ceq 'PaloAlto\.PANOS'\) -and \(-not \`$PSBoundParameters\.ContainsKey\('CredentialSecretName'\)\)"
+        $script:InitText2 | Should -Match "\`$platformLogin = Get-PlatformText -Platform \`$newPlatform -Rows \`$script:PlatformRows -Field 'LoginName'"
+        $script:InitText2 | Should -Match "\(\`$platformLogin -cne \`$CredentialSecretName\) -and \(-not \`$PSBoundParameters\.ContainsKey\('CredentialSecretName'\)\)"
         $script:InitText2.IndexOf('New-Item -ItemType Directory', [System.StringComparison]::Ordinal) | Should -BeGreaterThan $set
         $script:InitText2.IndexOf('$newDevice.CredentialSecretName = [string]$CredentialSecretName', [System.StringComparison]::Ordinal) | Should -BeGreaterThan $set
     }
@@ -681,7 +707,8 @@ Describe 'the setup stores a login under the name the entry uses' {
         $block | Should -Match "\`$loginPlatform = \[string\]\(Get-Prop -Object \`$targetNode -Name 'VendorProfile'\)"
         $block | Should -Match "if \(-not \`$PSBoundParameters\.ContainsKey\('CredentialSecretName'\)\)"
         $block | Should -Match '\$CredentialSecretName = \$entrySecret'
-        $block | Should -Match "(?s)if \(\`$loginPlatform -ceq 'PaloAlto\.PANOS'\) \{\s+\`$CredentialSecretName = 'PanOS-Cred'"
+        $block | Should -Match "\`$platformLogin = Get-PlatformText -Platform \`$loginPlatform -Rows \`$script:PlatformRows -Field 'LoginName'"
+        $block | Should -Match '(?s)if \(\(\$platformLogin\.Length -gt 0\) -and \(\$platformLogin -cne \$CredentialSecretName\)\) \{\s+\$CredentialSecretName = \$platformLogin'
     }
     It 'decides the name before the plan and before the first change' {
         $decide = $script:Init6.IndexOf('$CredentialSecretName = $entrySecret', [System.StringComparison]::Ordinal)
@@ -692,10 +719,11 @@ Describe 'the setup stores a login under the name the entry uses' {
     }
     It 'does not promise a later question for the Cisco login when the firewall login already has that name' {
         $script:Init6 | Should -Not -Match 'The menu asks for the login of your Cisco switches when you add the first one'
-        $script:Init6 | Should -Match "(?s)if \(\`$CredentialSecretName -ieq 'Cisco-IOS-Cred'\) \{[^\r\n]*\s+Write-Say `"  Note: the menu suggests that same name for Cisco switches"
+        $script:Init6 | Should -Match '(?s)if \(\$sharedWith\.Count -gt 0\) \{\s+Write-Say \("  Note: the menu suggests that same name for devices of another kind'
     }
     It 'words the login prompt by the platform of that device' {
-        $script:Init6 | Should -Match "if \(\`$loginPlatform -ceq 'PaloAlto\.PANOS'\) \{\s+Write-Say '  This is the login of the FIREWALL"
+        $script:Init6 | Should -Match "\`$loginNote = Get-PlatformText -Platform \`$loginPlatform -Rows \`$script:PlatformRows -Field 'LoginNote'"
+        $script:Init6 | Should -Match "Write-Say \('  ' \+ \`$loginNote\) 'Yellow'"
         $script:Init6 | Should -Match '\$loginPlatform = \$newPlatform'
     }
 }
