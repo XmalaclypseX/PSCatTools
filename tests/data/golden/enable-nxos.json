@@ -1,0 +1,100 @@
+{
+  "Accepted": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "3 command(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Succeeded|show clock|",
+          "cli|Succeeded|show version|",
+          "cli|Succeeded|show module|"
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show clock",
+      "show version",
+      "show module",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "WARN|UserExecPrompt|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "INFO|ActivityEnd|CLI.Health",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-NXOS-1/owner.json": "{\"Device\":\"SIM-NXOS\",\"Address\":\"192.0.2.13\",\"Port\":\"22\"}",
+      "Output/TEST-NXOS-1/CLI.Health/20261226-000000.txt": "B435B059FB9A2FD82FF4D3AD0A433E1C082E157E8E0D8C0D7F9A60B386B0D04E"
+    }
+  },
+  "Refused": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "3 command(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Succeeded|show clock|",
+          "cli|Succeeded|show version|",
+          "cli|Succeeded|show module|"
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show clock",
+      "show version",
+      "show module",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "WARN|UserExecPrompt|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "INFO|ActivityEnd|CLI.Health",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-NXOS-1/owner.json": "{\"Device\":\"SIM-NXOS\",\"Address\":\"192.0.2.13\",\"Port\":\"22\"}",
+      "Output/TEST-NXOS-1/CLI.Health/20261226-000000.txt": "B435B059FB9A2FD82FF4D3AD0A433E1C082E157E8E0D8C0D7F9A60B386B0D04E"
+    }
+  }
+}

@@ -1,0 +1,151 @@
+{
+  "default": {
+    "Vendor": "PaloAlto.PANOS",
+    "DisablePagingCommand": "set cli pager off",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show config running",
+    "StartupConfigCommand": "",
+    "ExitCommand": "exit",
+    "ReportCommands": {
+      "Arp": [
+        "show arp all"
+      ],
+      "Interfaces": [
+        "show interface all"
+      ],
+      "Mac": [
+        "show mac all"
+      ],
+      "Neighbors": [
+        "show lldp neighbors all"
+      ],
+      "Version": [
+        "show system info"
+      ]
+    },
+    "DiffIgnorePatterns": [],
+    "CommandErrorPatterns": [
+      "^\\s*Invalid syntax",
+      "^\\s*Unknown command",
+      "^\\s*Server error",
+      "Command authorization failed"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [],
+    "ConfigModePromptPattern": "(?:\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#)|(?:^|\\n)[\\w.\\-\\\\@]+@[\\w.\\-]+(?:\\([^\\)\\r\\n]*\\))?#"
+  },
+  "enable-allowed": {
+    "Vendor": "PaloAlto.PANOS",
+    "DisablePagingCommand": "set cli pager off",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show config running",
+    "StartupConfigCommand": "",
+    "ExitCommand": "exit",
+    "ReportCommands": {
+      "Arp": [
+        "show arp all"
+      ],
+      "Interfaces": [
+        "show interface all"
+      ],
+      "Mac": [
+        "show mac all"
+      ],
+      "Neighbors": [
+        "show lldp neighbors all"
+      ],
+      "Version": [
+        "show system info"
+      ]
+    },
+    "DiffIgnorePatterns": [],
+    "CommandErrorPatterns": [
+      "^\\s*Invalid syntax",
+      "^\\s*Unknown command",
+      "^\\s*Server error",
+      "Command authorization failed"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [],
+    "ConfigModePromptPattern": "(?:\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#)|(?:^|\\n)[\\w.\\-\\\\@]+@[\\w.\\-]+(?:\\([^\\)\\r\\n]*\\))?#"
+  },
+  "settings-patterns": {
+    "Vendor": "PaloAlto.PANOS",
+    "DisablePagingCommand": "set cli pager off",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show config running",
+    "StartupConfigCommand": "",
+    "ExitCommand": "exit",
+    "ReportCommands": {
+      "Arp": [
+        "show arp all"
+      ],
+      "Interfaces": [
+        "show interface all"
+      ],
+      "Mac": [
+        "show mac all"
+      ],
+      "Neighbors": [
+        "show lldp neighbors all"
+      ],
+      "Version": [
+        "show system info"
+      ]
+    },
+    "DiffIgnorePatterns": [],
+    "CommandErrorPatterns": [
+      "^\\s*Invalid syntax",
+      "^\\s*Unknown command",
+      "^\\s*Server error",
+      "Command authorization failed"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [
+      "tech-support",
+      "^show\\s+logging"
+    ],
+    "ConfigModePromptPattern": "(?:(?:LAB-MODE>)|\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#)|(?:^|\\n)[\\w.\\-\\\\@]+@[\\w.\\-]+(?:\\([^\\)\\r\\n]*\\))?#"
+  },
+  "overrides": {
+    "Vendor": "PaloAlto.PANOS",
+    "DisablePagingCommand": "set cli pager off",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show config running",
+    "StartupConfigCommand": "",
+    "ExitCommand": "logout",
+    "ReportCommands": {
+      "Arp": [
+        "show arp"
+      ],
+      "Interfaces": [
+        "show interface all"
+      ],
+      "Mac": [
+        "show mac address-table dynamic"
+      ],
+      "Neighbors": [
+        "show lldp neighbors all"
+      ],
+      "Version": [
+        "show system info"
+      ]
+    },
+    "DiffIgnorePatterns": [
+      "^! from settings"
+    ],
+    "CommandErrorPatterns": [
+      "^\\s*Invalid syntax",
+      "^\\s*Unknown command",
+      "^\\s*Server error",
+      "Command authorization failed"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [],
+    "ConfigModePromptPattern": "(?:\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#)|(?:^|\\n)[\\w.\\-\\\\@]+@[\\w.\\-]+(?:\\([^\\)\\r\\n]*\\))?#"
+  }
+}

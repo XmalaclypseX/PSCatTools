@@ -1,0 +1,290 @@
+{
+  "EveryJob": {
+    "Results": [
+      {
+        "Activity": "Backup.Running",
+        "Status": "FirstBackup",
+        "ErrorCategory": "",
+        "Message": "running: FirstBackup | startup: FirstBackup",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "running|FirstBackup|show running-config|",
+          "startup|FirstBackup|show startup-config|"
+        ],
+        "Summary": null
+      },
+      {
+        "Activity": "CLI.Health",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "3 command(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Succeeded|show clock|",
+          "cli|Succeeded|show version|",
+          "cli|Succeeded|show inventory|"
+        ],
+        "Summary": null
+      },
+      {
+        "Activity": "CLI.DeviceAuthDiscovery",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "6 command(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Succeeded|show running-config | include ^aaa|",
+          "cli|Succeeded|show running-config | include ^parser view|",
+          "cli|Succeeded|show running-config | include ^tacacs|",
+          "cli|Succeeded|show running-config | include ^radius|",
+          "cli|Succeeded|show privilege|",
+          "cli|Succeeded|show parser view all|"
+        ],
+        "Summary": null
+      },
+      {
+        "Activity": "Report.ArpInterfaces",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "2 report item(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "Arp|Succeeded|show ip arp|",
+          "Interfaces|Succeeded|show ip interface brief|",
+          "Interfaces|Succeeded|show interfaces status|"
+        ],
+        "Summary": {
+          "ArpEntries": "2",
+          "InterfacesTotal": "9",
+          "InterfacesUp": "4",
+          "MacEntries": "",
+          "Neighbors": "",
+          "Uptime": "",
+          "Version": ""
+        }
+      },
+      {
+        "Activity": "Report.Mac",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "1 report item(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "Mac|Succeeded|show mac address-table|"
+        ],
+        "Summary": {
+          "ArpEntries": "",
+          "InterfacesTotal": "",
+          "InterfacesUp": "",
+          "MacEntries": "7",
+          "Neighbors": "",
+          "Uptime": "",
+          "Version": ""
+        }
+      },
+      {
+        "Activity": "Report.Version",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "2 report item(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "Version|Succeeded|show version|",
+          "Inventory|Succeeded|show inventory|"
+        ],
+        "Summary": {
+          "ArpEntries": "",
+          "InterfacesTotal": "",
+          "InterfacesUp": "",
+          "MacEntries": "",
+          "Neighbors": "",
+          "Uptime": "5 weeks, 2 days, 3 hours, 14 minutes",
+          "Version": "17.09.05"
+        }
+      },
+      {
+        "Activity": "Report.Neighbors",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "1 report item(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "Neighbors|Succeeded|show cdp neighbors detail|"
+        ],
+        "Summary": {
+          "ArpEntries": "",
+          "InterfacesTotal": "",
+          "InterfacesUp": "",
+          "MacEntries": "",
+          "Neighbors": "1",
+          "Uptime": "",
+          "Version": ""
+        }
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show running-config",
+      "show startup-config",
+      "show clock",
+      "show version",
+      "show inventory",
+      "show running-config | include ^aaa",
+      "show running-config | include ^parser view",
+      "show running-config | include ^tacacs",
+      "show running-config | include ^radius",
+      "show privilege",
+      "show parser view all",
+      "show ip arp",
+      "show ip interface brief",
+      "show interfaces status",
+      "show mac address-table",
+      "show version",
+      "show inventory",
+      "show cdp neighbors detail",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "INFO|ActivityEnd|Backup.Running",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "INFO|ActivityEnd|CLI.Health",
+      "INFO|ActivityStart|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandSend|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandTime|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandSend|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandTime|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandSend|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandTime|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandSend|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandTime|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandSend|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandTime|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandSend|CLI.DeviceAuthDiscovery",
+      "DEBUG|CommandTime|CLI.DeviceAuthDiscovery",
+      "INFO|ActivityEnd|CLI.DeviceAuthDiscovery",
+      "INFO|ActivityStart|Report.ArpInterfaces",
+      "DEBUG|CommandSend|Report.ArpInterfaces",
+      "DEBUG|CommandTime|Report.ArpInterfaces",
+      "DEBUG|CommandSend|Report.ArpInterfaces",
+      "DEBUG|CommandTime|Report.ArpInterfaces",
+      "DEBUG|CommandSend|Report.ArpInterfaces",
+      "DEBUG|CommandTime|Report.ArpInterfaces",
+      "INFO|ActivityEnd|Report.ArpInterfaces",
+      "INFO|ActivityStart|Report.Mac",
+      "DEBUG|CommandSend|Report.Mac",
+      "DEBUG|CommandTime|Report.Mac",
+      "INFO|ActivityEnd|Report.Mac",
+      "INFO|ActivityStart|Report.Version",
+      "DEBUG|CommandSend|Report.Version",
+      "DEBUG|CommandTime|Report.Version",
+      "DEBUG|CommandSend|Report.Version",
+      "DEBUG|CommandTime|Report.Version",
+      "INFO|ActivityEnd|Report.Version",
+      "INFO|ActivityStart|Report.Neighbors",
+      "DEBUG|CommandSend|Report.Neighbors",
+      "DEBUG|CommandTime|Report.Neighbors",
+      "INFO|ActivityEnd|Report.Neighbors",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-IOSXE-1/Archive/running-config_20261226-000000.txt": "9192EC5EE9F91681800B7C6FF8C08702A7C7D070A99E5EC360DD9FFA4CA00FF9",
+      "Backups/TEST-IOSXE-1/Archive/startup-config_20261226-000000.txt": "9917F93F51611F5E64058F203B3A1C9C381DBDB3AEF91BC1E81BA45E50AC4296",
+      "Backups/TEST-IOSXE-1/Current/running-config.txt": "9192EC5EE9F91681800B7C6FF8C08702A7C7D070A99E5EC360DD9FFA4CA00FF9",
+      "Backups/TEST-IOSXE-1/Current/startup-config.txt": "9917F93F51611F5E64058F203B3A1C9C381DBDB3AEF91BC1E81BA45E50AC4296",
+      "Backups/TEST-IOSXE-1/last-backup.json": "{\"Device\":\"SIM-IOSXE\",\"Folder\":\"TEST-IOSXE-1\",\"Status\":\"FirstBackup\",\"FileStamp\":\"20261226-000000\"}",
+      "Backups/TEST-IOSXE-1/owner.json": "{\"Device\":\"SIM-IOSXE\",\"Address\":\"192.0.2.12\",\"Port\":\"22\"}",
+      "Output/TEST-IOSXE-1/CLI.DeviceAuthDiscovery/20261226-000000.txt": "359238F58CCFB458B632795C981416A0F01224E3889C62D556FA244759814D1F",
+      "Output/TEST-IOSXE-1/CLI.Health/20261226-000000.txt": "E91FBDA288FF667730BAD3090EC2D4F8B892E31F107213A1F48D31A7CCF57899",
+      "Output/TEST-IOSXE-1/Report.ArpInterfaces/20261226-000000_Arp.txt": "471AE3D3521138F604DB82F1387FE4512E4C30664125E9A9FA2D1AD929AEEAA3",
+      "Output/TEST-IOSXE-1/Report.ArpInterfaces/20261226-000000_Interfaces.txt": "FF209ECC5A66FC6EAB5C3C5B5A3897072DACD4B8D33E720ACAEC02DDEE8FF175",
+      "Output/TEST-IOSXE-1/Report.Mac/20261226-000000_Mac.txt": "06981FBC623AFAADCF9E6BDDFEF07637631382FE8267CED1A1AC16B290536BDD",
+      "Output/TEST-IOSXE-1/Report.Neighbors/20261226-000000_Neighbors.txt": "CD33F99CCC9BD75EFF7850A0557D6ACE3FC4E4DDD75E52DC47B957649B9CDFCF",
+      "Output/TEST-IOSXE-1/Report.Version/20261226-000000_Inventory.txt": "044DA24DE73D8F03F3D10B866F942556BBF94DE998E34038A11DF47E1556AEA5",
+      "Output/TEST-IOSXE-1/Report.Version/20261226-000000_Version.txt": "3C86E86D87830E6BAD46F58378A550471485C26A21FEDE98FDF4410A8F641E51"
+    }
+  },
+  "SecondBackup": {
+    "Results": [
+      {
+        "Activity": "Backup.Running",
+        "Status": "Unchanged",
+        "ErrorCategory": "",
+        "Message": "running: Unchanged | startup: Unchanged",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "running|Unchanged|show running-config|",
+          "startup|Unchanged|show startup-config|"
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show running-config",
+      "show startup-config",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "INFO|ActivityEnd|Backup.Running",
+      "DEBUG|CommandSend|(logout)"
+    ]
+  }
+}

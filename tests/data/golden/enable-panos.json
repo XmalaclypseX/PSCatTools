@@ -1,0 +1,90 @@
+{
+  "Accepted": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "2 command(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Succeeded|show clock|",
+          "cli|Succeeded|show system info|"
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "set cli pager off",
+      "show clock",
+      "show system info",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "INFO|ActivityEnd|CLI.Health",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-PANOS-1/owner.json": "{\"Device\":\"SIM-PANOS\",\"Address\":\"192.0.2.14\",\"Port\":\"22\"}",
+      "Output/TEST-PANOS-1/CLI.Health/20261226-000000.txt": "D3F33154F950504F43203F6E319967DD181421E66E121C949C2872FA4F7F3F02"
+    }
+  },
+  "Refused": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "2 command(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Succeeded|show clock|",
+          "cli|Succeeded|show system info|"
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "set cli pager off",
+      "show clock",
+      "show system info",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "INFO|ActivityEnd|CLI.Health",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-PANOS-1/owner.json": "{\"Device\":\"SIM-PANOS\",\"Address\":\"192.0.2.14\",\"Port\":\"22\"}",
+      "Output/TEST-PANOS-1/CLI.Health/20261226-000000.txt": "D3F33154F950504F43203F6E319967DD181421E66E121C949C2872FA4F7F3F02"
+    }
+  }
+}

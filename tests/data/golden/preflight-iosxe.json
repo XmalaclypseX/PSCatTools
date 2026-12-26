@@ -1,0 +1,22 @@
+[
+  "SIM-IOSXE|Cisco.IOSXE|(session)|Paging|terminal length 0|True|Allow:terminal length 0",
+  "SIM-IOSXE|Cisco.IOSXE|(session)|Exit|exit|True|Allow:exit",
+  "SIM-IOSXE|Cisco.IOSXE|Backup.Running|RunningConfig|show running-config|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|Backup.Running|StartupConfig|show startup-config|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|CLI.Health|Cli|show clock|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|CLI.Health|Cli|show version|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|CLI.Health|Cli|show inventory|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|CLI.DeviceAuthDiscovery|Cli|show running-config | include ^aaa|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|CLI.DeviceAuthDiscovery|Cli|show running-config | include ^parser view|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|CLI.DeviceAuthDiscovery|Cli|show running-config | include ^tacacs|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|CLI.DeviceAuthDiscovery|Cli|show running-config | include ^radius|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|CLI.DeviceAuthDiscovery|Cli|show privilege|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|CLI.DeviceAuthDiscovery|Cli|show parser view all|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|Report.ArpInterfaces|Report:Arp|show ip arp|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|Report.ArpInterfaces|Report:Interfaces|show ip interface brief|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|Report.ArpInterfaces|Report:Interfaces|show interfaces status|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|Report.Mac|Report:Mac|show mac address-table|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|Report.Version|Report:Version|show version|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|Report.Version|Report:Inventory|show inventory|True|Allow:Show",
+  "SIM-IOSXE|Cisco.IOSXE|Report.Neighbors|Report:Neighbors|show cdp neighbors detail|True|Allow:Show"
+]

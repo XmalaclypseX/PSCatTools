@@ -1,0 +1,87 @@
+{
+  "Accepted": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "3 command(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Succeeded|show clock|",
+          "cli|Succeeded|show version|",
+          "cli|Succeeded|show inventory|"
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "enable",
+      "<enable secret>",
+      "terminal length 0",
+      "show clock",
+      "show version",
+      "show inventory",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "INFO|EnableSecretSent|",
+      "INFO|PrivilegedExec|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "INFO|ActivityEnd|CLI.Health",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-IOS-1/owner.json": "{\"Device\":\"SIM-IOS\",\"Address\":\"192.0.2.11\",\"Port\":\"22\"}",
+      "Output/TEST-IOS-1/CLI.Health/20261226-000000.txt": "19322E003F6C9C4BC5A7EFB33AD3998CA9911F8704785EB7D0F66E72A025E82D"
+    }
+  },
+  "Refused": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "Failed",
+        "ErrorCategory": "Authentication",
+        "Message": "Enable authentication failed (prompt is still user EXEC). Permission denied.",
+        "Hint": "Authentication or enable failed. Check the vault credential, the enable secret (IOS/IOS-XE) and TACACS+ / parser-view / RBAC authorization.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "enable",
+      "<enable secret>"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "INFO|EnableSecretSent|",
+      "ERROR|SessionOpenFailed|"
+    ],
+    "Files": {
+      "Backups/TEST-IOS-1/owner.json": "{\"Device\":\"SIM-IOS\",\"Address\":\"192.0.2.11\",\"Port\":\"22\"}"
+    }
+  }
+}

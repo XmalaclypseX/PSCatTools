@@ -1,0 +1,213 @@
+{
+  "default": {
+    "Vendor": "Cisco.IOSXE",
+    "DisablePagingCommand": "terminal length 0",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show running-config",
+    "StartupConfigCommand": "show startup-config",
+    "ExitCommand": "exit",
+    "ReportCommands": {
+      "Arp": [
+        "show ip arp"
+      ],
+      "Interfaces": [
+        "show ip interface brief",
+        "show interfaces status"
+      ],
+      "Inventory": [
+        "show inventory"
+      ],
+      "Mac": [
+        "show mac address-table"
+      ],
+      "Neighbors": [
+        "show cdp neighbors detail"
+      ],
+      "Version": [
+        "show version"
+      ]
+    },
+    "DiffIgnorePatterns": [
+      "^!\\s*Last configuration change at",
+      "^!\\s*NVRAM config last updated",
+      "^ntp clock-period",
+      "^Current configuration\\s*:\\s*\\d+\\s*bytes",
+      "^Building configuration\\.\\.\\.",
+      "^Using\\s+\\d+\\s+out of\\s+\\d+\\s+bytes",
+      "^!\\s*No configuration change since last restart",
+      "^\\s+[0-9A-Fa-f]{8}(?:\\s[0-9A-Fa-f]{1,8})*\\s*$",
+      "^!.*\\blicense\\b"
+    ],
+    "CommandErrorPatterns": [
+      "%\\s*Invalid input",
+      "%\\s*Ambiguous command",
+      "%\\s*Incomplete command",
+      "%\\s*Authorization failed",
+      "Command authorization failed",
+      "%\\s*Unknown command",
+      "%\\s*Access denied",
+      "startup-config is not present"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [],
+    "ConfigModePromptPattern": "\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#"
+  },
+  "enable-allowed": {
+    "Vendor": "Cisco.IOSXE",
+    "DisablePagingCommand": "terminal length 0",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show running-config",
+    "StartupConfigCommand": "show startup-config",
+    "ExitCommand": "exit",
+    "ReportCommands": {
+      "Arp": [
+        "show ip arp"
+      ],
+      "Interfaces": [
+        "show ip interface brief",
+        "show interfaces status"
+      ],
+      "Inventory": [
+        "show inventory"
+      ],
+      "Mac": [
+        "show mac address-table"
+      ],
+      "Neighbors": [
+        "show cdp neighbors detail"
+      ],
+      "Version": [
+        "show version"
+      ]
+    },
+    "DiffIgnorePatterns": [
+      "^!\\s*Last configuration change at",
+      "^!\\s*NVRAM config last updated",
+      "^ntp clock-period",
+      "^Current configuration\\s*:\\s*\\d+\\s*bytes",
+      "^Building configuration\\.\\.\\.",
+      "^Using\\s+\\d+\\s+out of\\s+\\d+\\s+bytes",
+      "^!\\s*No configuration change since last restart",
+      "^\\s+[0-9A-Fa-f]{8}(?:\\s[0-9A-Fa-f]{1,8})*\\s*$",
+      "^!.*\\blicense\\b"
+    ],
+    "CommandErrorPatterns": [
+      "%\\s*Invalid input",
+      "%\\s*Ambiguous command",
+      "%\\s*Incomplete command",
+      "%\\s*Authorization failed",
+      "Command authorization failed",
+      "%\\s*Unknown command",
+      "%\\s*Access denied",
+      "startup-config is not present"
+    ],
+    "AllowEnable": true,
+    "EnableEffective": true,
+    "ExtraBlockedPatterns": [],
+    "ConfigModePromptPattern": "\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#"
+  },
+  "settings-patterns": {
+    "Vendor": "Cisco.IOSXE",
+    "DisablePagingCommand": "terminal length 0",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show running-config",
+    "StartupConfigCommand": "show startup-config",
+    "ExitCommand": "exit",
+    "ReportCommands": {
+      "Arp": [
+        "show ip arp"
+      ],
+      "Interfaces": [
+        "show ip interface brief",
+        "show interfaces status"
+      ],
+      "Inventory": [
+        "show inventory"
+      ],
+      "Mac": [
+        "show mac address-table"
+      ],
+      "Neighbors": [
+        "show cdp neighbors detail"
+      ],
+      "Version": [
+        "show version"
+      ]
+    },
+    "DiffIgnorePatterns": [
+      "^!\\s*Last configuration change at",
+      "^!\\s*NVRAM config last updated",
+      "^ntp clock-period",
+      "^Current configuration\\s*:\\s*\\d+\\s*bytes",
+      "^Building configuration\\.\\.\\.",
+      "^Using\\s+\\d+\\s+out of\\s+\\d+\\s+bytes",
+      "^!\\s*No configuration change since last restart",
+      "^\\s+[0-9A-Fa-f]{8}(?:\\s[0-9A-Fa-f]{1,8})*\\s*$",
+      "^!.*\\blicense\\b"
+    ],
+    "CommandErrorPatterns": [
+      "%\\s*Invalid input",
+      "%\\s*Ambiguous command",
+      "%\\s*Incomplete command",
+      "%\\s*Authorization failed",
+      "Command authorization failed",
+      "%\\s*Unknown command",
+      "%\\s*Access denied",
+      "startup-config is not present"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [
+      "tech-support",
+      "^show\\s+logging"
+    ],
+    "ConfigModePromptPattern": "(?:LAB-MODE>)|\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#"
+  },
+  "overrides": {
+    "Vendor": "Cisco.IOSXE",
+    "DisablePagingCommand": "terminal length 0",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show running-config",
+    "StartupConfigCommand": "show startup-config",
+    "ExitCommand": "logout",
+    "ReportCommands": {
+      "Arp": [
+        "show arp"
+      ],
+      "Interfaces": [
+        "show ip interface brief",
+        "show interfaces status"
+      ],
+      "Inventory": [
+        "show inventory"
+      ],
+      "Mac": [
+        "show mac address-table dynamic"
+      ],
+      "Neighbors": [
+        "show cdp neighbors detail"
+      ],
+      "Version": [
+        "show version"
+      ]
+    },
+    "DiffIgnorePatterns": [
+      "^! from settings"
+    ],
+    "CommandErrorPatterns": [
+      "%\\s*Invalid input",
+      "%\\s*Ambiguous command",
+      "%\\s*Incomplete command",
+      "%\\s*Authorization failed",
+      "Command authorization failed",
+      "%\\s*Unknown command",
+      "%\\s*Access denied",
+      "startup-config is not present"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [],
+    "ConfigModePromptPattern": "\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#"
+  }
+}

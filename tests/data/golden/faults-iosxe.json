@@ -1,0 +1,446 @@
+{
+  "cut-off-config": {
+    "Results": [
+      {
+        "Activity": "Backup.Running",
+        "Status": "Failed",
+        "ErrorCategory": "Incomplete",
+        "Message": "The captured 'show running-config' does not finish with the 'end' line, so it looks cut off. Nothing was stored; any earlier backup is unchanged. If the configuration really shrank this much, delete the Current file for this device and run again.",
+        "Hint": "The switch output looked cut off or was not a whole configuration (no final end line, no hostname line, or much smaller than the stored copy), so it was NOT saved and the previous backup is unchanged. Run the backup again. If it repeats, check the switch (session limits, AAA command authorization, the rights of the login) or tell the tool owner. If the configuration really shrank, delete that switch Current file and run again.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "running|Failed|show running-config|The captured 'show running-config' does not finish with the 'end' line, so it looks cut off. Nothing was stored; any earlier backup is unchanged. If the configuration really shrank this much, delete the Current file for this device and run again.",
+          "startup|FirstBackup|show startup-config|"
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show running-config",
+      "show startup-config",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "ERROR|ActivityEnd|Backup.Running",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-IOSXE-1/Archive/startup-config_20261226-000000.txt": "9917F93F51611F5E64058F203B3A1C9C381DBDB3AEF91BC1E81BA45E50AC4296",
+      "Backups/TEST-IOSXE-1/Current/startup-config.txt": "9917F93F51611F5E64058F203B3A1C9C381DBDB3AEF91BC1E81BA45E50AC4296",
+      "Backups/TEST-IOSXE-1/owner.json": "{\"Device\":\"SIM-IOSXE\",\"Address\":\"192.0.2.12\",\"Port\":\"22\"}"
+    }
+  },
+  "few-lines": {
+    "Results": [
+      {
+        "Activity": "Backup.Running",
+        "Status": "Failed",
+        "ErrorCategory": "Incomplete",
+        "Message": "The captured 'show running-config' has no hostname line, so it is not a whole configuration. Nothing was stored; any earlier backup is unchanged. Likely cause: the login does not have privilege level 15 (admin rights) on this switch, which then shows only a few lines. | The captured 'show startup-config' has no hostname line, so it is not a whole configuration. Nothing was stored; any earlier backup is unchanged. Likely cause: the login does not have privilege level 15 (admin rights) on this switch, which then shows only a few lines.",
+        "Hint": "The switch output looked cut off or was not a whole configuration (no final end line, no hostname line, or much smaller than the stored copy), so it was NOT saved and the previous backup is unchanged. Run the backup again. If it repeats, check the switch (session limits, AAA command authorization, the rights of the login) or tell the tool owner. If the configuration really shrank, delete that switch Current file and run again.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "running|Failed|show running-config|The captured 'show running-config' has no hostname line, so it is not a whole configuration. Nothing was stored; any earlier backup is unchanged. Likely cause: the login does not have privilege level 15 (admin rights) on this switch, which then shows only a few lines.",
+          "startup|Failed|show startup-config|The captured 'show startup-config' has no hostname line, so it is not a whole configuration. Nothing was stored; any earlier backup is unchanged. Likely cause: the login does not have privilege level 15 (admin rights) on this switch, which then shows only a few lines."
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show running-config",
+      "show startup-config",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "ERROR|ActivityEnd|Backup.Running",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-IOSXE-1/owner.json": "{\"Device\":\"SIM-IOSXE\",\"Address\":\"192.0.2.12\",\"Port\":\"22\"}"
+    }
+  },
+  "rejected": {
+    "Results": [
+      {
+        "Activity": "Backup.Running",
+        "Status": "Failed",
+        "ErrorCategory": "DeviceError",
+        "Message": "Device rejected 'show startup-config': startup-config is not present",
+        "Hint": "The device rejected a command. Check syntax for this OS/version (e.g. show mac address-table vs show mac-address-table; use ProfileOverrides) and the account authorization: the login needs privilege level 15 (admin rights) on the switch, or the switch answers \"Invalid input\" to show running-config.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "running|FirstBackup|show running-config|",
+          "startup|Failed|show startup-config|Device rejected 'show startup-config': startup-config is not present"
+        ],
+        "Summary": null
+      },
+      {
+        "Activity": "Report.Version",
+        "Status": "Failed",
+        "ErrorCategory": "DeviceError",
+        "Message": "1 problem(s): Version 'show version': % Invalid input detected at '^' marker.",
+        "Hint": "The device rejected a command. Check syntax for this OS/version (e.g. show mac address-table vs show mac-address-table; use ProfileOverrides) and the account authorization: the login needs privilege level 15 (admin rights) on the switch, or the switch answers \"Invalid input\" to show running-config.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "Version|Failed|show version|% Invalid input detected at '^' marker.",
+          "Inventory|Succeeded|show inventory|"
+        ],
+        "Summary": {
+          "ArpEntries": "",
+          "InterfacesTotal": "",
+          "InterfacesUp": "",
+          "MacEntries": "",
+          "Neighbors": "",
+          "Uptime": "",
+          "Version": ""
+        }
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show running-config",
+      "show startup-config",
+      "show version",
+      "show inventory",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "ERROR|ActivityEnd|Backup.Running",
+      "INFO|ActivityStart|Report.Version",
+      "DEBUG|CommandSend|Report.Version",
+      "DEBUG|CommandTime|Report.Version",
+      "DEBUG|CommandSend|Report.Version",
+      "DEBUG|CommandTime|Report.Version",
+      "ERROR|ActivityEnd|Report.Version",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-IOSXE-1/Archive/running-config_20261226-000000.txt": "9192EC5EE9F91681800B7C6FF8C08702A7C7D070A99E5EC360DD9FFA4CA00FF9",
+      "Backups/TEST-IOSXE-1/Current/running-config.txt": "9192EC5EE9F91681800B7C6FF8C08702A7C7D070A99E5EC360DD9FFA4CA00FF9",
+      "Backups/TEST-IOSXE-1/last-backup.json": "{\"Device\":\"SIM-IOSXE\",\"Folder\":\"TEST-IOSXE-1\",\"Status\":\"FirstBackup\",\"FileStamp\":\"20261226-000000\"}",
+      "Backups/TEST-IOSXE-1/owner.json": "{\"Device\":\"SIM-IOSXE\",\"Address\":\"192.0.2.12\",\"Port\":\"22\"}",
+      "Output/TEST-IOSXE-1/Report.Version/20261226-000000_Inventory.txt": "044DA24DE73D8F03F3D10B866F942556BBF94DE998E34038A11DF47E1556AEA5",
+      "Output/TEST-IOSXE-1/Report.Version/20261226-000000_Version.txt": "CF58FEE9CF4294D6B91BBDABA91ED63509EE73869BDACFC4A589648E91343433"
+    }
+  },
+  "not-authorized": {
+    "Results": [
+      {
+        "Activity": "Backup.Running",
+        "Status": "Failed",
+        "ErrorCategory": "DeviceError",
+        "Message": "Device rejected 'show running-config': % Invalid input detected at '^' marker. Likely cause: the login does not have privilege level 15 (admin rights) on this switch.",
+        "Hint": "The device rejected a command. Check syntax for this OS/version (e.g. show mac address-table vs show mac-address-table; use ProfileOverrides) and the account authorization: the login needs privilege level 15 (admin rights) on the switch, or the switch answers \"Invalid input\" to show running-config.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "running|Failed|show running-config|Device rejected 'show running-config': % Invalid input detected at '^' marker. Likely cause: the login does not have privilege level 15 (admin rights) on this switch.",
+          "startup|FirstBackup|show startup-config|"
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show running-config",
+      "show startup-config",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "DEBUG|CommandSend|Backup.Running",
+      "DEBUG|CommandTime|Backup.Running",
+      "ERROR|ActivityEnd|Backup.Running",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-IOSXE-1/Archive/startup-config_20261226-000000.txt": "9917F93F51611F5E64058F203B3A1C9C381DBDB3AEF91BC1E81BA45E50AC4296",
+      "Backups/TEST-IOSXE-1/Current/startup-config.txt": "9917F93F51611F5E64058F203B3A1C9C381DBDB3AEF91BC1E81BA45E50AC4296",
+      "Backups/TEST-IOSXE-1/owner.json": "{\"Device\":\"SIM-IOSXE\",\"Address\":\"192.0.2.12\",\"Port\":\"22\"}"
+    }
+  },
+  "config-prompt": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "BlockedByReadOnlyPolicy",
+        "ErrorCategory": "ConfigModeTripwire",
+        "Message": "Configuration-mode prompt detected ('TEST-IOSXE-1(config)#'); session aborted. (0 of 3 command(s) completed; partial output saved)",
+        "Hint": "A configuration-mode prompt was seen. The session was closed without sending anything further. Review the account privileges on the device immediately.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "ConfigModeTripwire",
+        "Items": [
+          "cli|Failed|show clock|ConfigModeTripwire: Configuration-mode prompt detected ('TEST-IOSXE-1(config)#'); session aborted."
+        ],
+        "Summary": null
+      },
+      {
+        "Activity": "Report.Mac",
+        "Status": "Failed",
+        "ErrorCategory": "ConfigModeTripwire",
+        "Message": "Skipped: the SSH session was aborted earlier in this run (ConfigModeTripwire).",
+        "Hint": "A configuration-mode prompt was seen. The session was closed without sending anything further. Review the account privileges on the device immediately.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show clock"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "ERROR|ConfigModeTripwire|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "ERROR|CommandAborted|CLI.Health",
+      "ERROR|ActivityEnd|CLI.Health"
+    ],
+    "Files": {
+      "Backups/TEST-IOSXE-1/owner.json": "{\"Device\":\"SIM-IOSXE\",\"Address\":\"192.0.2.12\",\"Port\":\"22\"}",
+      "Output/TEST-IOSXE-1/CLI.Health/20261226-000000.txt": "C5A4AFF51218AEDCE0443ED1D161CE265F637787E6E61777BEA4300535B2F0C3"
+    }
+  },
+  "user-exec": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "3 command(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Succeeded|show clock|",
+          "cli|Succeeded|show version|",
+          "cli|Succeeded|show inventory|"
+        ],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show clock",
+      "show version",
+      "show inventory",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "WARN|UserExecPrompt|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "INFO|ActivityEnd|CLI.Health",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-IOSXE-1/owner.json": "{\"Device\":\"SIM-IOSXE\",\"Address\":\"192.0.2.12\",\"Port\":\"22\"}",
+      "Output/TEST-IOSXE-1/CLI.Health/20261226-000000.txt": "E91FBDA288FF667730BAD3090EC2D4F8B892E31F107213A1F48D31A7CCF57899"
+    }
+  },
+  "redrawn-line": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "3 command(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Succeeded|show clock|",
+          "cli|Succeeded|show version|",
+          "cli|Succeeded|show inventory|"
+        ],
+        "Summary": null
+      },
+      {
+        "Activity": "Report.Neighbors",
+        "Status": "Succeeded",
+        "ErrorCategory": "",
+        "Message": "1 report item(s) collected.",
+        "Hint": "",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "Neighbors|Succeeded|show cdp neighbors detail|"
+        ],
+        "Summary": {
+          "ArpEntries": "",
+          "InterfacesTotal": "",
+          "InterfacesUp": "",
+          "MacEntries": "",
+          "Neighbors": "1",
+          "Uptime": "",
+          "Version": ""
+        }
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show clock",
+      "show version",
+      "show inventory",
+      "show cdp neighbors detail",
+      "exit"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "INFO|ActivityEnd|CLI.Health",
+      "INFO|ActivityStart|Report.Neighbors",
+      "DEBUG|CommandSend|Report.Neighbors",
+      "DEBUG|CommandTime|Report.Neighbors",
+      "INFO|ActivityEnd|Report.Neighbors",
+      "DEBUG|CommandSend|(logout)"
+    ],
+    "Files": {
+      "Backups/TEST-IOSXE-1/owner.json": "{\"Device\":\"SIM-IOSXE\",\"Address\":\"192.0.2.12\",\"Port\":\"22\"}",
+      "Output/TEST-IOSXE-1/CLI.Health/20261226-000000.txt": "E91FBDA288FF667730BAD3090EC2D4F8B892E31F107213A1F48D31A7CCF57899",
+      "Output/TEST-IOSXE-1/Report.Neighbors/20261226-000000_Neighbors.txt": "CD33F99CCC9BD75EFF7850A0557D6ACE3FC4E4DDD75E52DC47B957649B9CDFCF"
+    }
+  },
+  "no-more-answer": {
+    "Results": [
+      {
+        "Activity": "CLI.Health",
+        "Status": "Failed",
+        "ErrorCategory": "Timeout",
+        "Message": "Timed out after 2 s waiting for the device prompt (47 characters received). (0 of 3 command(s) completed; partial output saved)",
+        "Hint": "No prompt within the timeout. Check reachability, AAA latency, paging and the Throttle timeouts in settings.json.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [
+          "cli|Failed|show clock|Timeout: Timed out after 2 s waiting for the device prompt (47 characters received)."
+        ],
+        "Summary": null
+      },
+      {
+        "Activity": "Report.Mac",
+        "Status": "Failed",
+        "ErrorCategory": "Timeout",
+        "Message": "Skipped: the SSH session was aborted earlier in this run (Timeout).",
+        "Hint": "No prompt within the timeout. Check reachability, AAA latency, paging and the Throttle timeouts in settings.json.",
+        "Added": 0,
+        "Removed": 0,
+        "BlockedCommand": "",
+        "BlockedRule": "",
+        "Items": [],
+        "Summary": null
+      }
+    ],
+    "Sent": [
+      "terminal length 0",
+      "show clock"
+    ],
+    "Events": [
+      "INFO|SshConnected|",
+      "INFO|PromptLearned|",
+      "INFO|FolderNameSet|",
+      "DEBUG|CommandSend|(login)",
+      "DEBUG|CommandTime|(login)",
+      "INFO|ActivityStart|CLI.Health",
+      "DEBUG|CommandSend|CLI.Health",
+      "DEBUG|CommandTime|CLI.Health",
+      "ERROR|CommandAborted|CLI.Health",
+      "ERROR|ActivityEnd|CLI.Health"
+    ],
+    "Files": {
+      "Backups/TEST-IOSXE-1/owner.json": "{\"Device\":\"SIM-IOSXE\",\"Address\":\"192.0.2.12\",\"Port\":\"22\"}",
+      "Output/TEST-IOSXE-1/CLI.Health/20261226-000000.txt": "48BABA32BAEA328B51D310A58B11E3A994E6B44CFE66A0A31223A126690660BB"
+    }
+  }
+}

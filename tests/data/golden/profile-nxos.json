@@ -1,0 +1,193 @@
+{
+  "default": {
+    "Vendor": "Cisco.NXOS",
+    "DisablePagingCommand": "terminal length 0",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show running-config",
+    "StartupConfigCommand": "show startup-config",
+    "ExitCommand": "exit",
+    "ReportCommands": {
+      "Arp": [
+        "show ip arp"
+      ],
+      "Interfaces": [
+        "show interface status"
+      ],
+      "Inventory": [
+        "show inventory"
+      ],
+      "Mac": [
+        "show mac address-table"
+      ],
+      "Neighbors": [
+        "show cdp neighbors detail",
+        "show lldp neighbors detail"
+      ],
+      "Version": [
+        "show version"
+      ]
+    },
+    "DiffIgnorePatterns": [
+      "^!Time:",
+      "^!Running configuration last done at:",
+      "^!Command: show running-config",
+      "^!Command: show startup-config",
+      "^!Startup config saved at:"
+    ],
+    "CommandErrorPatterns": [
+      "%\\s*Invalid command",
+      "%\\s*Incomplete command",
+      "%\\s*Permission denied",
+      "Syntax error while parsing",
+      "Command authorization failed",
+      "%\\s*Access denied"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [],
+    "ConfigModePromptPattern": "\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#"
+  },
+  "enable-allowed": {
+    "Vendor": "Cisco.NXOS",
+    "DisablePagingCommand": "terminal length 0",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show running-config",
+    "StartupConfigCommand": "show startup-config",
+    "ExitCommand": "exit",
+    "ReportCommands": {
+      "Arp": [
+        "show ip arp"
+      ],
+      "Interfaces": [
+        "show interface status"
+      ],
+      "Inventory": [
+        "show inventory"
+      ],
+      "Mac": [
+        "show mac address-table"
+      ],
+      "Neighbors": [
+        "show cdp neighbors detail",
+        "show lldp neighbors detail"
+      ],
+      "Version": [
+        "show version"
+      ]
+    },
+    "DiffIgnorePatterns": [
+      "^!Time:",
+      "^!Running configuration last done at:",
+      "^!Command: show running-config",
+      "^!Command: show startup-config",
+      "^!Startup config saved at:"
+    ],
+    "CommandErrorPatterns": [
+      "%\\s*Invalid command",
+      "%\\s*Incomplete command",
+      "%\\s*Permission denied",
+      "Syntax error while parsing",
+      "Command authorization failed",
+      "%\\s*Access denied"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [],
+    "ConfigModePromptPattern": "\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#"
+  },
+  "settings-patterns": {
+    "Vendor": "Cisco.NXOS",
+    "DisablePagingCommand": "terminal length 0",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show running-config",
+    "StartupConfigCommand": "show startup-config",
+    "ExitCommand": "exit",
+    "ReportCommands": {
+      "Arp": [
+        "show ip arp"
+      ],
+      "Interfaces": [
+        "show interface status"
+      ],
+      "Inventory": [
+        "show inventory"
+      ],
+      "Mac": [
+        "show mac address-table"
+      ],
+      "Neighbors": [
+        "show cdp neighbors detail",
+        "show lldp neighbors detail"
+      ],
+      "Version": [
+        "show version"
+      ]
+    },
+    "DiffIgnorePatterns": [
+      "^!Time:",
+      "^!Running configuration last done at:",
+      "^!Command: show running-config",
+      "^!Command: show startup-config",
+      "^!Startup config saved at:"
+    ],
+    "CommandErrorPatterns": [
+      "%\\s*Invalid command",
+      "%\\s*Incomplete command",
+      "%\\s*Permission denied",
+      "Syntax error while parsing",
+      "Command authorization failed",
+      "%\\s*Access denied"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [
+      "tech-support",
+      "^show\\s+logging"
+    ],
+    "ConfigModePromptPattern": "(?:LAB-MODE>)|\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#"
+  },
+  "overrides": {
+    "Vendor": "Cisco.NXOS",
+    "DisablePagingCommand": "terminal length 0",
+    "EnableCommand": "enable",
+    "RunningConfigCommand": "show running-config",
+    "StartupConfigCommand": "show startup-config",
+    "ExitCommand": "logout",
+    "ReportCommands": {
+      "Arp": [
+        "show arp"
+      ],
+      "Interfaces": [
+        "show interface status"
+      ],
+      "Inventory": [
+        "show inventory"
+      ],
+      "Mac": [
+        "show mac address-table dynamic"
+      ],
+      "Neighbors": [
+        "show cdp neighbors detail",
+        "show lldp neighbors detail"
+      ],
+      "Version": [
+        "show version"
+      ]
+    },
+    "DiffIgnorePatterns": [
+      "^! from settings"
+    ],
+    "CommandErrorPatterns": [
+      "%\\s*Invalid command",
+      "%\\s*Incomplete command",
+      "%\\s*Permission denied",
+      "Syntax error while parsing",
+      "Command authorization failed",
+      "%\\s*Access denied"
+    ],
+    "AllowEnable": false,
+    "EnableEffective": false,
+    "ExtraBlockedPatterns": [],
+    "ConfigModePromptPattern": "\\((?:conf|cfg|ca|dhcp|vlan)[^)]*\\)#"
+  }
+}

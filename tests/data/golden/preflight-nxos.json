@@ -1,0 +1,22 @@
+[
+  "SIM-NXOS|Cisco.NXOS|(session)|Paging|terminal length 0|True|Allow:terminal length 0",
+  "SIM-NXOS|Cisco.NXOS|(session)|Exit|exit|True|Allow:exit",
+  "SIM-NXOS|Cisco.NXOS|Backup.Running|RunningConfig|show running-config|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|Backup.Running|StartupConfig|show startup-config|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|CLI.Health|Cli|show clock|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|CLI.Health|Cli|show version|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|CLI.Health|Cli|show module|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|CLI.DeviceAuthDiscovery|Cli|show role|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|CLI.DeviceAuthDiscovery|Cli|show user-account|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|CLI.DeviceAuthDiscovery|Cli|show running-config | include ^aaa|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|CLI.DeviceAuthDiscovery|Cli|show running-config | include ^role|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|CLI.DeviceAuthDiscovery|Cli|show running-config | include ^tacacs|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|CLI.DeviceAuthDiscovery|Cli|show running-config | include ^radius|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|Report.ArpInterfaces|Report:Arp|show ip arp|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|Report.ArpInterfaces|Report:Interfaces|show interface status|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|Report.Mac|Report:Mac|show mac address-table|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|Report.Version|Report:Version|show version|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|Report.Version|Report:Inventory|show inventory|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|Report.Neighbors|Report:Neighbors|show cdp neighbors detail|True|Allow:Show",
+  "SIM-NXOS|Cisco.NXOS|Report.Neighbors|Report:Neighbors|show lldp neighbors detail|True|Allow:Show"
+]

@@ -28,6 +28,17 @@ It needs the modules PSScriptAnalyzer and Pester, changes nothing and contacts n
 
 When you change a script on purpose, `src/SHA256SUMS.txt` has to be regenerated; the check script prints the command when a hash does not match. Script files keep Windows line endings (`.gitattributes` sees to that), so the hashes are the same in every checkout.
 
+## Recorded behaviour
+
+`tests/PSCatTools.Recorded.Tests.ps1` compares what the tool does for the four platforms it ships with (the resolved profile, the answers of the read-only guard, and whole sessions against simulated devices inside the test) with copies recorded in `tests/data/golden`. A change that is not meant to alter behaviour must leave those files alone. When a change of behaviour is intended, record again and read the difference before you commit it:
+
+```powershell
+$env:PSCATTOOLS_RECORD = '1'; Invoke-Pester -Path ./tests/PSCatTools.Recorded.Tests.ps1; Remove-Item Env:PSCATTOOLS_RECORD
+git diff -- tests/data/golden
+```
+
+The simulated devices of these tests answer with `tests/data/sim/answers.json`. That file is made from the simulator: after changing the canned answers in `tests/fake-switch/fakeios.py`, run `export_answers.py` in that folder and record again.
+
 ## Layout
 
 - `src/`: the tool as it is run and released. Everything in it must work from one folder.

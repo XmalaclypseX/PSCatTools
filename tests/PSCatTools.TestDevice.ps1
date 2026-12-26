@@ -78,6 +78,8 @@ function New-TestStream {
     #   truncate = @{ '<command>' = n } only the first n lines of that answer
     #   slow_command = @{ '<command>' = milliseconds }   wait that long before the answer
     #   config_mode_after = '<command>' the prompt after that command is a configuration-mode prompt
+    #   user_exec = $true               the prompt ends in '>' where it would end in '#' (a login that starts in user EXEC)
+    #   enable_password = '<text>'      with user_exec: 'enable' asks for a password and that text raises the session
     #   answers = @{ '<command>' = @(lines) }    other answers than the recorded ones
     [CmdletBinding()]
     param(
@@ -91,6 +93,8 @@ function New-TestStream {
         Sent   = [System.Collections.Generic.List[string]]::new()
         Mode   = ''
         Closed = $false
+        Raised = $false      # 'enable' succeeded: the prompt ends in '#' again
+        AwaitEnable = $false
     }
     $stream | Add-Member -MemberType ScriptProperty -Name DataAvailable -Value { $this.Queue.Count -gt 0 }
     $stream | Add-Member -MemberType ScriptMethod -Name Read -Value { $this.Queue.Dequeue() }
@@ -102,14 +106,29 @@ function New-TestStream {
             if ($prompt.Contains('>')) { return $prompt.Replace('>', '#') }      # user@host# is configuration mode on PAN-OS
             return $prompt.Replace('#', '(config)#')
         }
+        if ($this.Faults.ContainsKey('user_exec') -and $this.Faults['user_exec'] -and (-not $this.Raised)) { return $prompt.Replace('#', '>') }
         return $prompt
     }
     $stream | Add-Member -MemberType ScriptMethod -Name WriteLine -Value {
         param([string]$Text)
+        $faults = $this.Faults
+        if ($this.AwaitEnable) {
+            # the line after 'enable' is the enable secret: it is not echoed and not kept
+            $this.AwaitEnable = $false
+            $this.Sent.Add('<enable secret>')
+            if ($faults.ContainsKey('enable_password') -and ($Text -ceq [string]$faults['enable_password'])) { $this.Raised = $true; $this.Queue.Enqueue("`r`n" + $this.GetPrompt()) }
+            else { $this.Queue.Enqueue("`r`n% Access denied`r`n`r`n" + $this.GetPrompt()) }
+            return
+        }
         $this.Sent.Add($Text)
         $key = ($Text.Trim().ToLowerInvariant() -split '\s+') -join ' '
         if ($key -in @('exit', 'logout', 'quit')) { $this.Closed = $true; return }
-        $faults = $this.Faults
+        if (($key -eq 'enable') -and $faults.ContainsKey('user_exec') -and $faults['user_exec'] -and (-not $this.Raised)) {
+            $this.Queue.Enqueue($Text + "`r`n")
+            $this.AwaitEnable = $true
+            $this.Queue.Enqueue('Password: ')
+            return
+        }
         $out = $null
         if ($faults.ContainsKey('answers') -and $faults['answers'].ContainsKey($key)) { $out = @($faults['answers'][$key]) }
         elseif ($this.Spec['Answers'].Contains($key)) { $out = @($this.Spec['Answers'][$key]) }
@@ -223,12 +242,21 @@ function Invoke-TestRun {
         [int]$SlowCommandSeconds = 20,
         [hashtable]$Overrides = @{},
         [string]$FileStamp = '20261226-000000',
-        [int]$CommandTimeoutSeconds = 0
+        [int]$CommandTimeoutSeconds = 0,
+        [hashtable]$Security = @{},
+        [string]$EnableSecretText = ''
     )
     if ($Root.Length -eq 0) { $Root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N')) }
     [void][System.IO.Directory]::CreateDirectory($Root)
-    $settings = Get-TestSettings -Root $Root -SlowCommandSeconds $SlowCommandSeconds
-    $device = New-TestDeviceEntry -Platform $Platform -Overrides $Overrides
+    $settings = Get-TestSettings -Root $Root -SlowCommandSeconds $SlowCommandSeconds -Security $Security
+    $enableName = ''
+    $enableSecret = $null
+    if ($EnableSecretText.Length -gt 0) {
+        $enableName = 'Sim-Enable'
+        $enableSecret = [System.Security.SecureString]::new()      # made-up text for the simulated device
+        foreach ($character in $EnableSecretText.ToCharArray()) { $enableSecret.AppendChar($character) }
+    }
+    $device = New-TestDeviceEntry -Platform $Platform -Overrides $Overrides -EnableSecretName $enableName
     $deviceProfile = Get-TestProfile -Device $device -Settings $settings
     $activities = @(Get-TestActivity -Name $ActivityName | Where-Object { @(Select-ActivityDevice -Activity $_ -Device @($device)).Count -gt 0 })
     if ($CommandTimeoutSeconds -gt 0) { foreach ($activity in $activities) { $activity.CommandTimeoutSeconds = $CommandTimeoutSeconds } }
@@ -236,7 +264,7 @@ function Invoke-TestRun {
     $password.AppendChar('x')      # a dummy credential for the tests; no real password is involved
     $stream = New-TestStream -Spec $script:TestAnswers['Platforms'][$Platform] -Faults $Faults
     $script:TestNextStream = $stream
-    $work = Invoke-DeviceWork -Device $device -Profile $deviceProfile -Activity $activities -Credential ([pscredential]::new('backupuser', $password)) -EnableSecret $null -Settings $settings -FileStamp $FileStamp -TrustNewHostKeys $false
+    $work = Invoke-DeviceWork -Device $device -Profile $deviceProfile -Activity $activities -Credential ([pscredential]::new('backupuser', $password)) -EnableSecret $enableSecret -Settings $settings -FileStamp $FileStamp -TrustNewHostKeys $false
     return [pscustomobject]@{ Root = $Root; Results = @($work.Results); Log = @($work.Log); Sent = [string[]]$stream.Sent.ToArray(); Stream = $stream; Device = $device; Profile = $deviceProfile }
 }
 
@@ -246,4 +274,67 @@ function Get-TestFileHash {
     param([Parameter(Mandatory = $true)]$Run, [Parameter(Mandatory = $true)][string]$RelativePath)
     $path = [System.IO.Path]::Combine([string[]](@([string]$Run.Root) + @($RelativePath.Split('/'))))
     return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+}
+
+function Get-TestRunRecord {
+    # What one run left behind, without anything that changes from run to run: the result of every job, every line the
+    # tool typed, the log events in their order, and a hash of every stored file. Used by the recorded-behaviour tests.
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)]$Run)
+    $results = @($Run.Results | ForEach-Object {
+            $summary = $null
+            if ($null -ne $_.Summary) { $summary = [ordered]@{}; foreach ($key in @($_.Summary.Keys | Sort-Object)) { $summary[[string]$key] = [string]$_.Summary[$key] } }
+            [ordered]@{
+                Activity = [string]$_.Activity; Status = [string]$_.Status; ErrorCategory = [string]$_.ErrorCategory; Message = [string]$_.Message; Hint = [string]$_.Hint
+                Added = [int]$_.Added; Removed = [int]$_.Removed; BlockedCommand = [string]$_.BlockedCommand; BlockedRule = [string]$_.BlockedRule
+                Items = @(@($_.Items) | ForEach-Object { '{0}|{1}|{2}|{3}' -f $_.Kind, $_.Status, $_.Command, $_.Message })
+                Summary = $summary
+            }
+        })
+    $files = [ordered]@{}
+    $rootFull = [System.IO.Path]::GetFullPath([string]$Run.Root)
+    foreach ($top in 'Backups', 'Output') {
+        $folder = [System.IO.Path]::Combine($rootFull, $top)
+        if (-not [System.IO.Directory]::Exists($folder)) { continue }
+        foreach ($file in @(Get-ChildItem -LiteralPath $folder -Recurse -File | Sort-Object -Property FullName)) {
+            $relative = $file.FullName.Substring($rootFull.Length + 1).Replace('\', '/')
+            if ($file.Name -in @('owner.json', 'last-backup.json')) {
+                # only the values that do not hold a time; keys that a later version adds are compared by their own tests
+                $document = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($file.FullName)) -DateKind String
+                $kept = [ordered]@{}
+                foreach ($name in 'Device', 'Folder', 'Address', 'Port', 'Status', 'FileStamp') { if ($null -ne $document.PSObject.Properties[$name]) { $kept[$name] = [string]$document.PSObject.Properties[$name].Value } }
+                $files[$relative] = (ConvertTo-Json -InputObject $kept -Compress)
+            }
+            else { $files[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash }
+        }
+    }
+    $events = @($Run.Log | ForEach-Object { '{0}|{1}|{2}' -f $_.level, $_.event, $_.activity })
+    return [ordered]@{ Results = $results; Sent = @($Run.Sent); Events = $events; Files = $files }
+}
+
+function Assert-TestRecord {
+    # Compares a value with the copy recorded in tests/data/golden/<Name>.json (as JSON text, line by line). With the
+    # environment variable PSCATTOOLS_RECORD set to 1 the file is written instead: do that only when a change of behaviour is
+    # intended, and read the difference before you commit it.
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)]$Actual)
+    $path = [System.IO.Path]::Combine($PSScriptRoot, 'data', 'golden', "$Name.json")
+    $text = (ConvertTo-Json -InputObject $Actual -Depth 12).Replace("`r`n", "`n") + "`n"
+    if ($env:PSCATTOOLS_RECORD -eq '1') {
+        [void][System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($path))
+        [System.IO.File]::WriteAllText($path, $text, [System.Text.UTF8Encoding]::new($false))
+        Set-ItResult -Skipped -Because "recorded $Name.json"
+        return
+    }
+    [System.IO.File]::Exists($path) | Should -BeTrue -Because "the recorded copy $path must exist"
+    $expected = [System.IO.File]::ReadAllText($path).Replace("`r`n", "`n")
+    if ($text -cne $expected) {
+        $actualLines = $text.Split("`n")
+        $expectedLines = $expected.Split("`n")
+        $index = 0
+        while (($index -lt $actualLines.Length) -and ($index -lt $expectedLines.Length) -and ($actualLines[$index] -ceq $expectedLines[$index])) { $index++ }
+        $was = if ($index -lt $expectedLines.Length) { $expectedLines[$index] } else { '(end of the recorded copy)' }
+        $now = if ($index -lt $actualLines.Length) { $actualLines[$index] } else { '(end)' }
+        throw "$Name differs from the recorded copy at line $($index + 1).`n  recorded: $was`n  now:      $now"
+    }
 }

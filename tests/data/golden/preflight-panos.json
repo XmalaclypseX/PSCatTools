@@ -1,0 +1,13 @@
+[
+  "SIM-PANOS|PaloAlto.PANOS|(session)|Paging|set cli pager off|True|Allow:set cli pager off",
+  "SIM-PANOS|PaloAlto.PANOS|(session)|Exit|exit|True|Allow:exit",
+  "SIM-PANOS|PaloAlto.PANOS|Backup.Running|RunningConfig|show config running|True|Allow:Show",
+  "SIM-PANOS|PaloAlto.PANOS|CLI.Health|Cli|show clock|True|Allow:Show",
+  "SIM-PANOS|PaloAlto.PANOS|CLI.Health|Cli|show system info|True|Allow:Show",
+  "SIM-PANOS|PaloAlto.PANOS|CLI.DeviceAuthDiscovery|Cli|show admins|True|Allow:Show",
+  "SIM-PANOS|PaloAlto.PANOS|Report.ArpInterfaces|Report:Arp|show arp all|True|Allow:Show",
+  "SIM-PANOS|PaloAlto.PANOS|Report.ArpInterfaces|Report:Interfaces|show interface all|True|Allow:Show",
+  "SIM-PANOS|PaloAlto.PANOS|Report.Mac|Report:Mac|show mac all|True|Allow:Show",
+  "SIM-PANOS|PaloAlto.PANOS|Report.Version|Report:Version|show system info|True|Allow:Show",
+  "SIM-PANOS|PaloAlto.PANOS|Report.Neighbors|Report:Neighbors|show lldp neighbors all|True|Allow:Show"
+]
