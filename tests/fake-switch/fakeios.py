@@ -509,6 +509,20 @@ def shell(chan, dev, sid, f, srv):
                 continue
             key = ' '.join(line.strip().lower().split())
             # ---- fault injection on this command's output
+            if f.get('near_empty') and key in ('show running-config', 'show startup-config'):
+                # what IOS shows a login without full rights: a few lines and 'end', no hostname line
+                out = ['Building configuration...', '', 'Current configuration : 66 bytes', '!', '!', '!', 'end', '']
+            delays = f.get('slow_command', {})
+            if key in delays:
+                dev.log(sid, 'FAULT slow_command: waiting %s s before the answer' % delays[key])
+                time.sleep(float(delays[key]))
+            redraw = int(f.get('echo_redraw', 0))
+            if redraw:
+                # a CLI that redraws its command line while the command arrives: the prompt and the command again, a
+                # prompt on its own and an empty line, all in front of the answer
+                extra = [prompt().rstrip('\r\n') + line.strip()] * redraw + [prompt().rstrip('\r\n'), '']
+                send_text(chan, '\r\n'.join(extra) + '\r\n', f)
+                dev.log(sid, 'FAULT echo_redraw: sent %d leftover line(s) in front of the answer' % len(extra))
             trunc = f.get('truncate', {})
             if key in trunc:
                 out = out[:int(trunc[key])]

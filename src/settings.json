@@ -15,7 +15,8 @@
     "ConnectTimeoutSeconds": 20,
     "LoginTimeoutSeconds": 30,
     "CommandTimeoutSeconds": 120,
-    "DeviceTimeoutSeconds": 600
+    "DeviceTimeoutSeconds": 600,
+    "SlowCommandSeconds": 20
   },
   "Ssh": {
     "Columns": 512,

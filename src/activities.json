@@ -55,7 +55,6 @@
         "show running-config | include ^tacacs",
         "show running-config | include ^radius",
         "show privilege",
-        "show users",
         "show parser view all"
       ],
       "CommandsByVendor": {
@@ -65,8 +64,7 @@
           "show running-config | include ^aaa",
           "show running-config | include ^role",
           "show running-config | include ^tacacs",
-          "show running-config | include ^radius",
-          "show users"
+          "show running-config | include ^radius"
         ],
         "PaloAlto.PANOS": [
           "show admins"

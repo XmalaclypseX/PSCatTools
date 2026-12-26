@@ -150,7 +150,7 @@ $ErrorActionPreference = 'Stop'
 #region 01 Constants
 
 $script:ToolName          = 'Invoke-PSCatToolsReadOnly'
-$script:ToolVersion       = '1.0.0'
+$script:ToolVersion       = '1.0.1'
 $script:AdHocActivityName = 'AdHoc'   # the built-in activity that -Command runs as
 $script:SafeNameRegex     = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'   # use with -cmatch (ASCII only, no trailing dot, max 64)
 $script:ReservedNameRegex = '^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)'          # Windows reserved device names (case-insensitive)
@@ -472,6 +472,7 @@ function Get-DefaultSettings {
             LoginTimeoutSeconds      = 30
             CommandTimeoutSeconds    = 120
             DeviceTimeoutSeconds     = 600
+            SlowCommandSeconds       = 20     # a command that takes longer than this is logged as a warning (0 = never)
         }
         Ssh             = @{
             Columns          = 512
@@ -651,7 +652,8 @@ function Get-Settings {
     $intChecks = @(
         @('Throttle', 'MaxParallelThreads', 1, 64), @('Throttle', 'ConnectTimeoutSeconds', 1, 600),
         @('Throttle', 'LoginTimeoutSeconds', 1, 600), @('Throttle', 'CommandTimeoutSeconds', 1, 3600),
-        @('Throttle', 'DeviceTimeoutSeconds', 10, 86400), @('Ssh', 'Columns', 80, 4096), @('Ssh', 'Rows', 10, 4096),
+        @('Throttle', 'DeviceTimeoutSeconds', 10, 86400), @('Throttle', 'SlowCommandSeconds', 0, 3600),
+        @('Ssh', 'Columns', 80, 4096), @('Ssh', 'Rows', 10, 4096),
         @('Ssh', 'KeepAliveSeconds', 0, 3600), @('Ssh', 'ShellBufferSize', 1024, 16777216),
         @('Retention', 'ArchiveKeepCount', 1, 100000), @('Retention', 'ArchiveKeepDays', 0, 36500),
         @('Diff', 'ContextLines', 0, 50), @('Diff', 'MaxEditDistance', 10, 3000),
@@ -1013,9 +1015,10 @@ function Get-BuiltInProfiles {
             RunningConfigCommand = 'show config running'
             StartupConfigCommand = ''
             ExitCommand          = 'exit'
+            # No Inventory item: on PAN-OS 'show system info' holds the model and the serial number too, and Version already
+            # runs it. A job that asks for Inventory says that the item is not defined for this platform.
             ReportCommands       = @{
                 Version    = @('show system info')
-                Inventory  = @('show system info')
                 Arp        = @('show arp all')
                 Mac        = @('show mac all')
                 Interfaces = @('show interface all')
@@ -1850,6 +1853,73 @@ function Get-PromptHostname {
     return [pscustomobject]@{ Hostname = $match.Groups[1].Value; Level = $match.Groups[2].Value }
 }
 
+function Skip-CommandEcho {
+    # Pure. Takes away what a device prints in front of the answer to a command. At most MaxLines lines are removed, all of
+    # them from the top, and removal stops at the first line of real output.
+    #   1. The echo of the command: the first of the first three lines that ends with the command, and what stands in front
+    #      of it (as before 1.0.1).
+    #   2. What a device leaves behind that redraws its command line while the command arrives (seen on PAN-OS): every
+    #      further line that is empty, holds only the prompt, or holds the command again with nothing or only the prompt in
+    #      front of it.
+    # The command is never looked for further down. Real output can hold the same text: NX-OS prints
+    # '!Command: show running-config' as a line of the configuration, and that line is kept.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$Line,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Command,
+        [Parameter(Mandatory = $true)][regex]$PromptRegex,
+        [ValidateRange(1, 100)][int]$MaxLines = 10
+    )
+    $lines = [System.Collections.Generic.List[string]]::new([string[]]$Line)
+    $removed = 0
+    $echoLimit = [Math]::Min(3, $lines.Count)
+    if ($Command.Length -gt 0) {
+        for ($i = 0; $i -lt $echoLimit; $i++) {
+            if ($lines[$i].TrimEnd().EndsWith($Command, [System.StringComparison]::Ordinal)) { $lines.RemoveRange(0, $i + 1); $removed = $i + 1; break }
+        }
+    }
+    while (($removed -lt $MaxLines) -and ($lines.Count -gt 0)) {
+        $candidate = $lines[0].TrimEnd()
+        $leftover = $false
+        if ($candidate.Trim().Length -eq 0) { $leftover = $true }
+        elseif ($PromptRegex.IsMatch($candidate)) { $leftover = $true }
+        elseif (($Command.Length -gt 0) -and $candidate.EndsWith($Command, [System.StringComparison]::Ordinal)) {
+            $before = $candidate.Substring(0, $candidate.Length - $Command.Length)
+            if (($before.Trim().Length -eq 0) -or $PromptRegex.IsMatch($before)) { $leftover = $true }
+        }
+        if (-not $leftover) { break }
+        $lines.RemoveAt(0)
+        $removed++
+    }
+    return [pscustomobject]@{ Lines = [string[]]$lines.ToArray(); Removed = $removed }
+}
+
+function Add-CommandTimeEntry {
+    # How long the device took for one command that was sent. Every one is logged (CommandTime), also one that did not
+    # finish (a time limit, a lost connection, a prompt the tool stops at). One that took longer than
+    # Throttle.SlowCommandSeconds gets a warning as well (SlowCommand; 0 switches the warning off): a command that reaches
+    # its time limit ends the session, so the warning comes before a job starts to fail.
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]$Ctx,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Command,
+        [Parameter(Mandatory = $true)][double]$Seconds,
+        [Parameter(Mandatory = $true)][int]$TimeoutSeconds,
+        [Parameter(Mandatory = $true)][bool]$Finished,
+        [AllowEmptyString()][string]$ActivityName = ''
+    )
+    $secondsText = $Seconds.ToString('0.##', [System.Globalization.CultureInfo]::InvariantCulture)
+    $timeText = if ($Finished) { "'$Command' took $secondsText s." } else { "'$Command' did not finish: it was stopped after $secondsText s." }
+    Add-LogEntry -Buffer $Ctx.Log -Level 'DEBUG' -EventName 'CommandTime' -Message $timeText -DeviceName $Ctx.Device.Name -ActivityName $ActivityName -Data @{ command = $Command; seconds = $Seconds; finished = $Finished }
+    $slowLimit = 0
+    if ($null -ne $Ctx.PSObject.Properties['SlowCommandSeconds']) { $slowLimit = [int]$Ctx.SlowCommandSeconds }
+    if (($slowLimit -gt 0) -and ($Seconds -gt $slowLimit)) {
+        $slowText = if ($Finished) { "'$Command' took $secondsText s" } else { "'$Command' was stopped after $secondsText s without a complete answer" }
+        Add-LogEntry -Buffer $Ctx.Log -Level 'WARN' -EventName 'SlowCommand' -Message "$slowText, longer than Throttle.SlowCommandSeconds ($slowLimit s). Its time limit is $TimeoutSeconds s; a command that reaches the limit ends the session, and the jobs of this device that come after it are skipped. If the command is not needed, take it out of the job in activities.json." -DeviceName $Ctx.Device.Name -ActivityName $ActivityName -Data @{ command = $Command; seconds = $Seconds; limit = $slowLimit; finished = $Finished }
+    }
+}
+
 function Invoke-DeviceCommand {
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -1861,12 +1931,19 @@ function Invoke-DeviceCommand {
     )
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     Send-ShellLine -Ctx $Ctx -Command $Command -ActivityName $ActivityName
-    $clean = Read-ShellUntil -Ctx $Ctx -EndPattern $Ctx.PromptRegex -TimeoutSeconds $TimeoutSeconds -ActivityName $ActivityName -SentCommand $Command
-    $lines = [System.Collections.Generic.List[string]]::new([string[]]$clean.Split("`n"))
-    $echoLimit = [Math]::Min(3, $lines.Count)
-    for ($i = 0; $i -lt $echoLimit; $i++) {
-        if ($lines[$i].TrimEnd().EndsWith($Command, [System.StringComparison]::Ordinal)) { $lines.RemoveRange(0, $i + 1); break }
+    # From here on the command is with the device: its time is logged whether or not a complete answer comes back.
+    $answered = $false
+    try {
+        $clean = Read-ShellUntil -Ctx $Ctx -EndPattern $Ctx.PromptRegex -TimeoutSeconds $TimeoutSeconds -ActivityName $ActivityName -SentCommand $Command
+        $answered = $true
     }
+    finally {
+        if (-not $answered) { Add-CommandTimeEntry -Ctx $Ctx -Command $Command -Seconds ([Math]::Round($watch.Elapsed.TotalSeconds, 2)) -TimeoutSeconds $TimeoutSeconds -Finished $false -ActivityName $ActivityName }
+    }
+    # The echo and what a redrawn command line left behind go first, so that the error check below looks at the first
+    # lines of the real answer and a rejection cannot hide behind them.
+    $withoutEcho = Skip-CommandEcho -Line ([string[]]$clean.Split("`n")) -Command $Command -PromptRegex $Ctx.PromptRegex
+    $lines = [System.Collections.Generic.List[string]]::new([string[]]$withoutEcho.Lines)
     while (($lines.Count -gt 0) -and ($lines[$lines.Count - 1].Trim().Length -eq 0)) { $lines.RemoveAt($lines.Count - 1) }
     if (($lines.Count -gt 0) -and $Ctx.PromptRegex.IsMatch($lines[$lines.Count - 1])) { $lines.RemoveAt($lines.Count - 1) }
     $body = [string]::Join("`n", $lines)
@@ -1881,12 +1958,14 @@ function Invoke-DeviceCommand {
         }
         if ($null -ne $errorLine) { break }
     }
+    $seconds = [Math]::Round($watch.Elapsed.TotalSeconds, 2)
+    Add-CommandTimeEntry -Ctx $Ctx -Command $Command -Seconds $seconds -TimeoutSeconds $TimeoutSeconds -Finished $true -ActivityName $ActivityName
     return [pscustomobject]@{
         Command         = $Command
         Output          = $body
         Succeeded       = ($null -eq $errorLine)
         ErrorLine       = $errorLine
-        DurationSeconds = [Math]::Round($watch.Elapsed.TotalSeconds, 2)
+        DurationSeconds = $seconds
     }
 }
 
@@ -2310,6 +2389,7 @@ function New-DeviceContext {
         Abort                = $null
         Watch                = [System.Diagnostics.Stopwatch]::StartNew()
         DeviceTimeoutSeconds = [int]$throttle['DeviceTimeoutSeconds']
+        SlowCommandSeconds   = [int]$throttle['SlowCommandSeconds']   # a command that takes longer is logged as a warning (0 = never)
     }
 }
 
@@ -2730,13 +2810,13 @@ function Get-ErrorHint {
         }
         'LocalIO'            { return 'Writing local files failed. Check BackupRoot/OutputRoot permissions and free space.' }
         'ConfigModeTripwire' { return 'A configuration-mode prompt was seen. The session was closed without sending anything further. Review the account privileges on the device immediately.' }
-        'Incomplete'         { return 'The switch output looked cut off (no final end line, or much smaller than the stored copy), so it was NOT saved and the previous backup is unchanged. Run the backup again. If it repeats, check the switch (session limits, AAA command authorization) or tell the tool owner. If the configuration really shrank, delete that switch Current file and run again.' }
+        'Incomplete'         { return 'The switch output looked cut off or was not a whole configuration (no final end line, no hostname line, or much smaller than the stored copy), so it was NOT saved and the previous backup is unchanged. Run the backup again. If it repeats, check the switch (session limits, AAA command authorization, the rights of the login) or tell the tool owner. If the configuration really shrank, delete that switch Current file and run again.' }
         'FolderCollision'    { return 'The backup folder for the hostname this switch reports belongs to another switch on the list (recorded in owner.json inside that folder). Nothing was written for this switch. If both switches really have the same hostname, give each a unique one. If this switch replaced the owner, or the owner no longer uses the name, delete that owner.json and run again.' }
         'Interrupted'        { return 'An earlier run was stopped before this item finished (window closed, PC restarted or process ended). Run the backup again, or use -RetryFailed.' }
         'LoginSkipped'       { return 'No login was sent to this switch because the saved login had already been refused by other switches in the same run (lockout guard, settings Security.AuthFailureLimit). Fix the saved login in the vault, then run again or use -RetryFailed.' }
         'PolicyBlock'        { return 'The command was refused locally by the read-only policy and was never sent to the device.' }
         'Pattern'            { return 'A pattern from the settings (DiffIgnorePatterns) could not finish within 2 seconds on a line of the configuration. Make the pattern simpler: avoid a repeated group inside another repetition, such as (a+)+.' }
-        'NoCommand'          { return 'This job lists no command for the platform of this device. Add commands for that platform in activities.json (Commands or CommandsByVendor), or take the device out of the targets of the job.' }
+        'NoCommand'          { return 'This job lists no command for the platform of this device. Add commands for that platform in activities.json (Commands or CommandsByVendor; for a report job, choose Items that the platform has), or take the device out of the targets of the job.' }
         default              { return 'See the JSONL log for the full exception.' }
     }
 }
@@ -2935,6 +3015,12 @@ function Invoke-BackupActivity {
             $tailLines = @(@(ConvertTo-LineArray -Text $text) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Last 3)
             if (@($tailLines | Where-Object { ([string]$_).Trim() -ceq 'end' }).Count -eq 0) {
                 $incomplete = "The captured '$($entry.Command)' does not finish with the 'end' line, so it looks cut off."
+            }
+            # A whole IOS / IOS-XE configuration always names the switch. A text of a few lines that finishes with 'end' and
+            # has no hostname line is what a login without full rights is shown; it must not become the stored copy.
+            elseif (@(@(ConvertTo-LineArray -Text $text) | Where-Object { [regex]::IsMatch([string]$_, '^hostname\s') }).Count -eq 0) {
+                $incomplete = "The captured '$($entry.Command)' has no hostname line, so it is not a whole configuration."
+                $incompleteTail = 'Likely cause: the login does not have privilege level 15 (admin rights) on this switch, which then shows only a few lines.'
             }
         }
         if ($incomplete.Length -eq 0) {
@@ -3146,6 +3232,9 @@ function Invoke-ReportActivity {
     $category = ''
     $message = "$(@($outputs.Keys).Count) report item(s) collected."
     if (@($Plan.MissingReportItems).Count -gt 0) { $message += " Not defined for this profile: $(@($Plan.MissingReportItems) -join ', ')." }
+    # A job none of whose items is defined for this platform asked the device nothing: that is a failure, not a success
+    # with nothing in it (as for a command job without a command for the platform).
+    if (@($Plan.Commands).Count -eq 0) { $status = 'Failed'; $category = 'NoCommand'; $message = "None of the report items of this job is defined for this platform ($(@($Plan.MissingReportItems) -join ', ')), so nothing was collected." }
     if ($failed.Count -gt 0) {
         $status = 'Failed'
         $category = if ($localFailure) { 'LocalIO' } else { 'DeviceError' }
@@ -3386,7 +3475,7 @@ $script:WorkerFunctionNames = @(
     'Protect-LogText', 'Add-LogEntry',
     'Get-ReadOnlyPolicyData', 'New-PolicyVerdict', 'New-PolicyException', 'Split-CommandPipe', 'Test-ReadOnlyCommand',
     'Get-ActivityCommandPlan',
-    'Test-ShellPager', 'Send-ShellLine', 'Send-EnableSecret', 'Read-ShellUntil', 'Get-PromptHostname', 'Invoke-DeviceCommand',
+    'Test-ShellPager', 'Send-ShellLine', 'Send-EnableSecret', 'Read-ShellUntil', 'Get-PromptHostname', 'Skip-CommandEcho', 'Add-CommandTimeEntry', 'Invoke-DeviceCommand',
     'Open-DeviceSession', 'Close-DeviceSession', 'New-DeviceContext', 'Read-FolderOwner', 'Confirm-FolderOwner', 'Clear-FolderOwnerNote',
     'ConvertTo-LineArray', 'Remove-IgnoredLine', 'Get-DiffOp', 'ConvertTo-UnifiedDiff', 'Compare-ConfigText',
     'Get-FileStamp', 'Save-ConfigBackup',
@@ -4885,6 +4974,14 @@ try {
                     catch { Write-Host "(the saved answer of $([string]$entry.Device) could not be read: $($_.Exception.Message))" }
                 }
             }
+        }
+        # Commands that took longer than Throttle.SlowCommandSeconds: said here as well, because the log is rarely read
+        # while everything still works.
+        $slowEntries = @($script:ParentLog | Where-Object { ($null -ne $_) -and ([string]$_.event -eq 'SlowCommand') })
+        if ($slowEntries.Count -gt 0) {
+            $slowList = @($slowEntries | Select-Object -First 5 | ForEach-Object { "{0} '{1}' ({2} s)" -f [string]$_.device, [string]$_.data['command'], ([double]$_.data['seconds']).ToString('0.#', [System.Globalization.CultureInfo]::InvariantCulture) })
+            $slowMore = if ($slowEntries.Count -gt $slowList.Count) { " and $($slowEntries.Count - $slowList.Count) more" } else { '' }
+            Write-Host ("NOTE: {0} command(s) took longer than {1} s (settings Throttle.SlowCommandSeconds): {2}{3}. A command that reaches its time limit ends the session of that device; the log has a SlowCommand line for each." -f $slowEntries.Count, [int]$settings.Throttle.SlowCommandSeconds, ($slowList -join '; '), $slowMore)
         }
         $overdueNames = @($reportExtra['Fleet'] | Where-Object { ($null -ne $_) -and $_.Overdue } | ForEach-Object { [string]$_.Device })
         if ($overdueNames.Count -gt 0) { Write-Host ("NOTE: the last good backup of {0} device(s) is older than {1} day(s): {2}" -f $overdueNames.Count, [int]$settings.Report.StaleBackupDays, ($overdueNames -join ', ')) }

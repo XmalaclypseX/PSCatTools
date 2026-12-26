@@ -215,7 +215,7 @@ The jobs are the entries in `activities.json`. The pre-flight command below list
 | `Report.ArpInterfaces` | Saves the ARP table and the list of interfaces. |
 | `Report.Version` | Saves the software version and the hardware list with serial numbers. |
 | `Report.Neighbors` | Saves the neighbouring devices each switch can see. |
-| `CLI.Health` | Saves the clock, software version and hardware list. Only for switches in the `Access-Switches` or `Core-Switches` group. |
+| `CLI.Health` | Saves the clock, software version and hardware list (on a firewall: the clock and the system information). Only for devices in the `Access-Switches`, `Core-Switches` or `Firewalls` group. |
 | `CLI.DeviceAuthDiscovery` | Saves how logins and permissions are set up on the switch. Mostly for the administrator. |
 
 The "unsaved changes" list in section 4.8 needs the startup configuration. If your backup job does not save it, the administrator sets `"IncludeStartupConfig": true` for that job in `activities.json`.
@@ -294,7 +294,9 @@ The tool also returns a number, called an **exit code**, that says whether the r
 | `Pattern` | A pattern in `settings.json` (`DiffIgnorePatterns`) took longer than 2 seconds on one line, so the new configuration was not compared and not stored. The earlier backup is untouched. Tell the administrator: the pattern has to be made simpler. |
 | Anything else | Pass the whole `Diagnostics:` line to the administrator. |
 
-A backup that **looks cut off** (an IOS or IOS-XE configuration that does not end with `end`, or a copy less than half the size of the stored one) is refused with a `Message` that says so. The previous backup is left untouched. Run it again; if it repeats, tell the administrator.
+A backup that **looks cut off** (an IOS or IOS-XE configuration that does not end with `end`, or a copy less than half the size of the stored one) is refused with a `Message` that says so. So is an IOS or IOS-XE configuration **without a `hostname` line**: a switch shows such a short text to a login that does not have full rights. The previous backup is left untouched. Run it again; if it repeats, tell the administrator.
+
+If the run ends with a line that starts `NOTE:` and says that a command **took longer than** so many seconds, nothing has failed yet. Tell the administrator: a command that reaches its time limit ends the session, and the jobs of that device that come after it are skipped. The limit for the note is `Throttle.SlowCommandSeconds` in `settings.json` (20 when the key is absent, 0 switches the note off, range 0 to 3600); the log has a `SlowCommand` line for each such command and a `CommandTime` line for every command.
 
 When you pass a problem on, include the name of the newest file in the `Logs` folder and the text in the `Message` column of the results table.
 
@@ -318,11 +320,12 @@ Good to know:
 - **The file contains the firewall's secrets as the firewall prints them** (password hashes, encrypted keys). Protect the backup folder as you would protect the firewall. The `C` check (secrets and weak settings) knows Cisco syntax only; for a firewall it lists one line saying that the checks were not applied. In reports and alert mails, lines with `phash`, `authpwd`, `privpwd`, `password`, `key` or `secret` are masked; other secret fields of PAN-OS may not be.
 - **The login.** The account must be able to run `show config running`. The firewall asks for the password in a keyboard-interactive prompt; the tool answers it with the saved login. An account that needs a second factor at the SSH prompt cannot be used.
 - **Report commands are best effort.** `show arp all`, `show mac all`, `show lldp neighbors all` and `show clock` ran on one standalone firewall and on no other; if yours refuses one, that job reports the refusal and the backup is not affected. Change them per firewall with `ProfileOverrides` in `inventory.json`.
+- **`Report.Version` says that `Inventory` is not defined.** The job asks for the version and for the hardware list. A firewall answers both with `show system info`, so the tool runs it once, as `Version`, and the message of the job ends with `Not defined for this profile: Inventory`. That is not an error.
 - **Firewalls managed by Panorama:** `show config running` may hold the local configuration only, without the policy and templates Panorama pushes. This was not checked. Until it is, do not treat the file as the whole configuration of such a firewall.
 - The numbers in the report summary (ARP entries, MAC entries, neighbors) are left blank for a firewall; the collected output itself is in the report files.
 - **A cut-off backup is refused.** A capture that starts with `config {` has to end with the closing brace of that block; if it does not, nothing is stored and the earlier backup stays. Braces that do not pair up are noted in the log, not refused, because a multi-line text such as a login banner can cause that.
 - **`C` checks the saved file of a firewall** for a cut-off end, pager markers, control characters and a prompt or echoed command left in the text, and says so in one line when the file is clean.
-- **What was tried on real hardware:** one standalone firewall, once: the login, paging off and the configuration backup worked, and the saved file was complete. Not tried: Panorama, a firewall managed by Panorama, a firewall in an HA pair (the prompt with `(active)` or `(passive)` is handled in the unit tests only), and the report jobs.
+- **What was tried on real hardware:** one standalone firewall: the login, paging off and the configuration backup worked, and the saved file was complete; every sample job ran on it as well, the report jobs included (with the files of 1.0.0). Not tried: Panorama, a firewall managed by Panorama, and a firewall in an HA pair (the prompt with `(active)` or `(passive)` is handled in the unit tests only).
 
 ## 9. For administrators
 

@@ -1,7 +1,7 @@
 # Invoke-PSCatToolsReadOnly — architecture, guardrails, setup plan
 
 Audience: the administrator who sets the tool up and answers for it. Every claim below carries a label that says how far it was confirmed: `[Fact — source]` (confirmed by the named source; `Linux test` means it was observed when the author ran this package on Linux, `internal` means it follows from this package's own code), `[Inference]` (reasoned from facts), `[Hypothesis]` (untested) or `[Unverified]` (not confirmed).
-Version 1.0.0. Tested floor: PowerShell 7.6+ and Posh-SSH 4.0+.
+Version 1.0.1. Tested floor: PowerShell 7.6+ and Posh-SSH 4.0+.
 
 **Execution status.** `[Fact — Linux test]` This release was parsed with the PowerShell 7.6 parser, linted with PSScriptAnalyzer, unit-tested with Pester and run end to end against simulated SSH devices, all on Linux. `[Fact — author's test]` Its author ran this release on Windows (PowerShell 7.7): the setup, the menu, and backups and every sample job on three Cisco switches (`Cisco.IOS` profile) and one standalone PAN-OS firewall. `[Fact — GitHub]` The workflow passed on a Windows and a Linux runner. `[Unverified]` The other Windows-only scripts (folder permissions, saved vault password, scheduled task) were parsed and linted only. `CHANGELOG.md` lists what was checked. The [user guide](user-guide.md) is the guide for day-to-day use; this file is the background.
 
@@ -70,7 +70,7 @@ NX-OS:         show role
                show cli syntax roles
 ```
 
-`CLI.DeviceAuthDiscovery` in the sample `activities.json` runs a similar list through the tool: it adds the TACACS+ and RADIUS lines and `show users`, and leaves out `show cli syntax roles`. `[Fact — internal]` It deliberately omits `username` lines so no password hashes are collected.
+`CLI.DeviceAuthDiscovery` in the sample `activities.json` runs a similar list through the tool: it adds the TACACS+ and RADIUS lines, and leaves out `show cli syntax roles` and, since 1.0.1, `show users` (on some switches that command takes close to a minute). `[Fact — internal]` It deliberately omits `username` lines so no password hashes are collected.
 
 ## 4. Phases
 
@@ -172,13 +172,14 @@ Exit codes: 0 all succeeded, 1 at least one Failed and nothing blocked, 2 at lea
 - **`Ssh.KeepAliveSeconds` = 0** passes no value, so the Posh-SSH default (10 s) applies; it does not turn keep-alive off.
 - **Archive retention.** `ArchiveKeepCount` and `ArchiveKeepDays` are OR-ed: a snapshot is pruned when it is beyond the newest N **or** older than the day limit (0 days switches the age rule off), so an old snapshot goes even when fewer than N exist in total. Ranking uses the timestamp in the file name (UTC), so a clock that steps backwards can make the newest snapshot rank lower; with `ArchiveKeepCount` 1 raise it instead. The newest snapshot with a `.txt` is never deleted.
 - **First backups.** The first run for a device creates `Current` and the first archive entry and does not alert; later changes do.
-- **Short or error-only backups are not stored.** A capture with fewer than 3 lines, or one whose first non-empty lines match the profile's `CommandErrorPatterns` (which include `Command authorization failed`, `% Unknown command`, `% Access denied`, `startup-config is not present`), is a `Failed` item and never overwrites `Current`.
+- **Short or error-only backups are not stored.** A capture with fewer than 3 lines, or one whose first non-empty lines match the profile's `CommandErrorPatterns` (which include `Command authorization failed`, `% Unknown command`, `% Access denied`, `startup-config is not present`), is a `Failed` item and never overwrites `Current`. Since 1.0.1 the same holds for an IOS or IOS-XE capture without a `hostname` line (category `Incomplete`): a login without full rights is shown a text of a few lines that finishes with `end`, and that text must not become the stored copy.
+- **What is taken off the top of every answer.** The echo of the command (the first of the first three lines that ends with it, and anything in front of it), then every further line that is empty, holds only the prompt, or holds the command again with nothing or only the prompt in front of it. At most ten lines are taken away, all from the top, and it stops at the first line of real output; the command is never looked for further down, because real output can hold the same text (NX-OS prints `!Command: show running-config` in its configuration). The check for a rejected command looks at the first five lines of what is left. A leading empty line of a real answer is therefore no longer in the report files.
 
 ## 9. Accepted limitations (known, not fixed)
 
 - Patterns from the settings (additional blocked commands, tripwire, error and ignore patterns) run with a limit of 2 seconds per match. A pattern that exceeds it fails closed: the command is refused, the session ends, the command counts as failed, or the comparison is not finished (the backup job then fails with the word `Pattern`, and nothing is stored).
 - The lockout guard counts refused SSH logins. A wrong enable secret is not counted: it is sent once to every device that logs in, which an AAA server may count as failed attempts.
-- The per-command timeout is absolute, not inactivity-based, and the receive buffer is unbounded: a very large `show running-config` slower than `Throttle.CommandTimeoutSeconds` fails while data is still flowing; raise the setting.
+- The per-command timeout is absolute, not inactivity-based, and the receive buffer is unbounded: a very large `show running-config` slower than `Throttle.CommandTimeoutSeconds` fails while data is still flowing; raise the setting. The time of every command is in the log (`CommandTime`); one that takes longer than `Throttle.SlowCommandSeconds` (default 20, 0 = off) is logged as `SlowCommand` and named in a `NOTE:` line at the end of the run.
 - A remote close is noticed between reads from the session's connected flag and fails the device as `Network`. `[Inference]` A peer that disappears without closing the connection (power loss, a dropped path) is still found only by the SSH keep-alive or the command timeout.
 - IOS-XE profile noise filter hides hex certificate lines (`^\s+[0-9A-Fa-f]{8}(\s…)*$`) from **diffs**; certificate changes will not show as a change. The stored backup file still contains them.
 - `Protect-LogText` and `Hide-DiffSecret` are keyword based and best effort (a bare `key` without a recognised keyword, vendor-specific syntaxes). Treat stored `.diff`, backups and logs as sensitive.

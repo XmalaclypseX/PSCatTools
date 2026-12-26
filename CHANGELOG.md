@@ -2,6 +2,40 @@
 
 Every entry says what the version does or what changed, what was checked before release, and what was not checked.
 
+## 1.0.1
+
+Four small fixes and two corrections to the guides. Nothing in the settings files has to be changed.
+
+What changed
+
+- **Cleaner output from a device that redraws its command line (seen on PAN-OS).** After the echo of a command, every further line at the top of the answer that is empty, holds only the prompt, or holds the command again with nothing or only the prompt in front of it is taken away: at most ten lines, all from the top, and it stops at the first line of real output. The command is never looked for further down, because real output can hold the same text (NX-OS prints `!Command: show running-config` in its configuration; that line is kept). The check for a rejected command now looks at what is left, so a rejection can no longer hide behind up to ten such lines. A leading empty line of a real answer is no longer in the report files either. This takes the entry about echoed prompt lines off the list of known limits of 1.0.0, for the form described here; other forms are under "What was not checked".
+- **PAN-OS: `Report.Version` runs `show system info` once.** The `Inventory` item of the PAN-OS profile ran the same command as `Version`. It is gone; the sample job, which asks for both, succeeds and its message ends with `Not defined for this profile: Inventory`. **A report job of your own that asks a firewall for `Inventory` and nothing else now fails** (`NoCommand`: none of its items is defined for the platform) instead of reporting success with nothing collected; ask for `Version` in that job.
+- **The time of every command that was sent is in the log** (`CommandTime`), also of one that did not finish. A command that takes longer than the new setting `Throttle.SlowCommandSeconds` (20 when the key is absent, 0 = off, range 0 to 3600) is logged as a warning (`SlowCommand`) and named in a `NOTE:` line at the end of the run. A slow command that finishes does not fail its job: the note is there because a command that reaches its time limit ends the session, and the jobs of that device that come after it are then skipped.
+- **`show users` is no longer in the sample job `CLI.DeviceAuthDiscovery`** (IOS / IOS-XE list and NX-OS list). On real switches it took 54 of the 120 seconds a command may take. **Your own copy of `activities.json` keeps the command until you take it out**: an update does not overwrite your settings files.
+- **An IOS or IOS-XE configuration without a `hostname` line is refused** (`Incomplete`; nothing is stored and an earlier backup stays). Before, a first backup of a few lines that finished with `end` was stored as good. A switch shows such a text to a login without full rights.
+- **Guides.** Section 8a of the user guide said that the report jobs had not been tried on a firewall; they ran on one standalone firewall with 1.0.0. The `CLI.Health` entry in section 5 left out the `Firewalls` group.
+- The simulator has three new faults for these cases (`echo_redraw`, `near_empty`, `slow_command`). `tests/PSCatTools.Session.Tests.ps1` runs the tool's own session code (login, paging, commands, backup, reports) against simulated devices that live inside the test, without SSH, so these paths are now part of the unit tests on GitHub as well.
+
+What was checked before release
+
+- On Linux (Ubuntu 24.04, PowerShell 7.6.10), on the files as they are here: every PowerShell file parses (22 files), PSScriptAnalyzer 1.25.0 reports no Error finding and, for the files in `src`, one warning more than for 1.0.0 (the `Write-Host` of the new `NOTE:` line), the hashes in `src/SHA256SUMS.txt` match, and the 970 Pester 6.3.0 unit tests pass (943 of 1.0.0 unchanged, 27 new).
+- Against simulated devices over SSH (one IOS, one IOS-XE, one NX-OS, one PAN-OS; Posh-SSH 4.0.0, SecretManagement 1.1.2, SecretStore 1.0.6), 1.0.0 and 1.0.1 side by side, each run twice with the same outcome: the pre-flight; every sample job on all four (28 of 28 succeeded in both); a second backup (Unchanged four times in both). What 1.0.1 typed and stored differs from 1.0.0 in exactly this: no `show users` on the three switches, one `show system info` fewer on the firewall and no `Inventory` file for it, and no empty first line in the interface report files. The stored configurations are byte for byte the same.
+- The four fixes against simulated faults, with 1.0.0 beside 1.0.1: six leftover lines in front of a rejected command on the firewall (1.0.0: `Succeeded`; 1.0.1: `Failed`, with the rejection in the message); three leftover lines in front of every answer (1.0.0: prompt lines in all 8 saved report files; 1.0.1: in none); a first backup of a few lines and `end` (1.0.0: stored as `FirstBackup`; 1.0.1: refused, nothing stored); a command that takes 3 seconds with the setting at 2 (1.0.1: one `SlowCommand` warning, the `NOTE:` line, the job succeeded).
+- **An independent review** of the changes by a reviewer who had not seen them being written. It reported 11 points, none in the code high: 1 high in this text (a sentence about the review itself that was not true yet), 3 medium (a command that reaches its time limit was not timed; the guides said "every command" all the same; one new test passed without the fix it was written for) and 7 low. The high and the three medium points are fixed here and covered by tests. Of the low ones, four are fixed (a report job that asks a firewall for `Inventory` alone now fails instead of succeeding with nothing collected; a test for a command that reaches its time limit was added; a sentence that promised too much was narrowed; the order of `SHA256SUMS.txt` is as it was) and three are limits: the first three below.
+
+Known limits (new in 1.0.1)
+
+- At most ten lines are taken off the top of an answer. A device that leaves more than about fifteen leftover lines in front of a rejection can still hide it, and the lines beyond the tenth stay in the file.
+- When the prompt of a device could not be learned (the log says `PromptNotLearned`), a first line of real output that looks like a prompt as a whole (a few letters, digits, dots or hyphens and then `>` or `#`, such as `-->`) is taken for one and removed.
+- The check for a `hostname` line cannot be switched off for one device. A device on the `Cisco.IOS` or `Cisco.IOSXE` profile whose configuration names it in another way is refused every time.
+- The time of a command includes the time the tool waits before it reads the answer; it is not a measurement of the device alone.
+
+What was not checked
+
+- **Nothing of 1.0.1 has run on Windows or against a real device.** The leftover lines of a redrawn command line were rebuilt in the simulator from the description of what was seen once on a firewall, not from a capture. A line that holds only part of the command, or the command with something other than the prompt in front of it, is not recognised as leftover and stays in the file.
+- That an IOS or IOS-XE switch always prints a `hostname` line in a whole configuration, and that a login below privilege level 15 is shown a text without one, is taken from knowledge of Cisco IOS, not from a device or from Cisco documentation.
+- Everything listed under "What was not checked" for 1.0.0 still stands.
+
 ## 1.0.0
 
 First public release.
