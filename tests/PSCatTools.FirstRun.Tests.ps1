@@ -276,7 +276,8 @@ Describe 'PAN-OS as a platform' {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../src/Invoke-PSCatToolsReadOnly.ps1'), [ref]$null, [ref]$null)
         $names = 'Get-ReadOnlyPolicyData', 'New-PolicyVerdict', 'New-PolicyException', 'Split-CommandPipe', 'Test-ReadOnlyCommand', 'Get-PolicySelfTestCorpus', 'Invoke-PolicySelfTest',
             'Get-PromptHostname', 'Test-ShellPager', 'Get-BuiltInProfiles', 'Resolve-DeviceProfile', 'Merge-ConfigTable', 'Get-ConfigValue', 'Test-RegexList', 'Get-SessionCommandPlan', 'Get-ActivityCommandPlan',
-            'Initialize-PlatformTable', 'ConvertTo-BaseProfile', 'Get-PlatformName', 'Get-PlatformRejectedHint', 'Get-PlatformGuardRule', 'New-GuardRule'
+            'Initialize-PlatformTable', 'ConvertTo-BaseProfile', 'Get-PlatformName', 'Get-PlatformRejectedHint', 'Get-PlatformGuardRule', 'New-GuardRule',
+            'ConvertTo-PlatformGuardRule', 'Get-PlatformCommandVerdict', 'Get-PlatformUnusable', 'Test-SafeName'
         foreach ($fn in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in $names }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
         $script:KnownReportItems = @('Version', 'Inventory', 'Arp', 'Mac', 'Interfaces', 'Neighbors')
         $script:Settings = @{ Profiles = @{}; Security = @{} }
@@ -815,11 +816,11 @@ Describe 'menu: yes/no answers, device numbers and reading the list' {
             { Read-InventoryState } | Should -Throw -ExpectedMessage 'inventory.json cannot be edited: it holds bytes that are not valid in its encoding*It was not changed.'
             [System.IO.File]::ReadAllBytes($script:InventoryPath).Length | Should -Be $bytes.Length
         }
-        It 'writes through a link at both places that save a file, so that the link stays a link' {
+        It 'writes through a link at every place that saves a file, so that the link stays a link' {
             $script:MenuText | Should -Match '(?s)if \(\$null -ne \[System\.IO\.FileInfo\]::new\(\$script:InventoryPath\)\.LinkTarget\) \{.{0,400}?\[System\.IO\.File\]::WriteAllText\(\$script:InventoryPath, \$json, \$script:Utf8NoBom\)'
             $script:MenuText | Should -Match '(?s)if \(\$null -ne \[System\.IO\.FileInfo\]::new\(\$settingsPath\)\.LinkTarget\) \{.{0,400}?\[System\.IO\.File\]::WriteAllBytes\(\$settingsPath, \$newBytes\)'
             # a write through a link that fails names the copy that was saved just before it
-            ([regex]::Matches($script:MenuText, "catch \{ throw \('(?:inventory|settings)\.json is a link and was written in place; that write failed \(\{0\}\)\. The file may be incomplete\. Restore it from \{1\}\.' -f \`$_\.Exception\.Message, \`$backupPath\) \}")).Count | Should -Be 2
+            ([regex]::Matches($script:MenuText, "catch \{ throw \('(?:inventory|settings)\.json is a link and was written in place; that write failed \(\{0\}\)\. The file may be incomplete\. Restore it from \{1\}\.' -f \`$_\.Exception\.Message, \`$backupPath\) \}")).Count | Should -Be 3
         }
         It 'still reads a list that was saved as UTF-16 with its mark' {
             [System.IO.File]::WriteAllBytes($script:InventoryPath, ([byte[]](0xFF, 0xFE) + [System.Text.UnicodeEncoding]::new($false, $false).GetBytes($script:GoodJson)))

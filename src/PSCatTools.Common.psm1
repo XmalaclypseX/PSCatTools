@@ -395,7 +395,9 @@ function Hide-PSCatToolsConfigSecret {
     [OutputType([string])]
     param(
         [AllowNull()][AllowEmptyString()][string]$Text,
-        [AllowNull()][AllowEmptyString()][string]$Section = ''
+        [AllowNull()][AllowEmptyString()][string]$Section = '',
+        # Patterns of a platform file (Secrets). They are applied after the built-in rules, so they can only hide more.
+        [AllowNull()][AllowEmptyCollection()][string[]]$ExtraPattern = @()
     )
     if ([string]::IsNullOrEmpty($Text)) { return '' }
     $trimmed = $Text.Trim()
@@ -422,7 +424,46 @@ function Hide-PSCatToolsConfigSecret {
     $masked = $set['Xml'].Replace($masked, '<$1$2><hidden>')
     $masked = $set['Cipher'].Replace($masked, '<hidden>')
     $masked = $set['Hash'].Replace($masked, '<hidden>')
+    if (($null -ne $ExtraPattern) -and ($ExtraPattern.Count -gt 0)) { $masked = Hide-PSCatToolsExtraSecret -Text $masked -Pattern $ExtraPattern }
     return $lead + $masked
+}
+
+function Hide-PSCatToolsExtraSecret {
+    <#
+    .SYNOPSIS
+        Hides on one line what the Secrets patterns of a platform file match. Used after the built-in rules, never in their place.
+    .DESCRIPTION
+        A pattern with a group named val (and val2) hides what those groups matched. A pattern without such a group names
+        what stands in front of a secret: everything after the match, to the end of the line, is hidden. Letter case is
+        ignored. A pattern that cannot be used, or that takes longer than two seconds on the line, hides the whole line:
+        when in doubt, nothing is shown.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowNull()][AllowEmptyString()][string]$Text,
+        [AllowNull()][AllowEmptyCollection()][string[]]$Pattern = @()
+    )
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $result = $Text
+    foreach ($one in @($Pattern)) {
+        if ([string]::IsNullOrWhiteSpace($one)) { continue }
+        try {
+            $regex = [regex]::new([string]$one, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase, [timespan]::FromSeconds($script:PlatformPatternSeconds))
+            $found = @($regex.Matches($result))
+            # from the end of the line backwards, so that the places of the earlier matches stay right
+            for ($i = $found.Count - 1; $i -ge 0; $i--) {
+                $match = $found[$i]
+                if ($match.Length -eq 0) { continue }
+                $named = @(@('val2', 'val') | ForEach-Object { $match.Groups[$_] } | Where-Object { $_.Success -and ($_.Length -gt 0) })
+                if ($named.Count -gt 0) { $result = Hide-PSCatToolsMatchValue -Text $result -Match $match; continue }
+                $end = $match.Index + $match.Length
+                if ($end -lt $result.Length) { $result = $result.Substring(0, $end).TrimEnd() + ' <hidden>' }
+            }
+        }
+        catch { return '<hidden: a Secrets pattern of the platform file could not be applied to this line>' }
+    }
+    return $result
 }
 
 function Get-PSCatToolsConfigSecret {
@@ -513,7 +554,9 @@ function Compare-PSCatToolsSavedConfig {
     [OutputType([pscustomobject])]
     param(
         [AllowNull()][AllowEmptyString()][string]$RunningText,
-        [AllowNull()][AllowEmptyString()][string]$StartupText
+        [AllowNull()][AllowEmptyString()][string]$StartupText,
+        # Secrets patterns of the platform file of this device; they hide more in the differing lines.
+        [AllowNull()][AllowEmptyCollection()][string[]]$ExtraPattern = @()
     )
     if ([string]::IsNullOrWhiteSpace($RunningText) -or [string]::IsNullOrWhiteSpace($StartupText)) {
         return [pscustomobject]@{ State = 'NotKnown'; OnlyRunning = @(); OnlyStartup = @() }
@@ -536,8 +579,8 @@ function Compare-PSCatToolsSavedConfig {
     foreach ($key in @($counts.Keys | Sort-Object { [int]$sample[$_].Number })) {
         if ([int]$counts[$key] -eq 0) { continue }
         $entry = $sample[$key]
-        $shown = Hide-PSCatToolsConfigSecret -Text ([string]$entry.Text) -Section ([string]$entry.Parent)
-        if (([string]$entry.Parent).Length -gt 0) { $shown = "$(Hide-PSCatToolsConfigSecret -Text ([string]$entry.Parent)) / $shown" }
+        $shown = Hide-PSCatToolsConfigSecret -Text ([string]$entry.Text) -Section ([string]$entry.Parent) -ExtraPattern $ExtraPattern
+        if (([string]$entry.Parent).Length -gt 0) { $shown = "$(Hide-PSCatToolsConfigSecret -Text ([string]$entry.Parent) -ExtraPattern $ExtraPattern) / $shown" }
         if ([int]$counts[$key] -gt 0) { $onlyRunning.Add($shown) } else { $onlyStartup.Add($shown) }
     }
     $state = 'Saved'
@@ -812,7 +855,9 @@ function Get-PSCatToolsFolderAudit {
         [Parameter(Mandatory = $true)]$Folder,
         [ValidateRange(0, 36500)][int]$StaleDays = 2,
         [datetime]$NowUtc = [datetime]::UtcNow,
-        [AllowNull()][System.Collections.IDictionary]$PlatformAudit = $null
+        [AllowNull()][System.Collections.IDictionary]$PlatformAudit = $null,
+        # Platform name -> the Secrets patterns of its file (Get-PSCatToolsPlatformSecret): more is hidden in the lines shown.
+        [AllowNull()][System.Collections.IDictionary]$PlatformSecret = $null
     )
     $utf8 = [System.Text.UTF8Encoding]::new($false)
     $runningText = ''
@@ -855,7 +900,11 @@ function Get-PSCatToolsFolderAudit {
         }
     }
     $header = Get-PSCatToolsConfigHeader -Text $runningText
-    $unsaved = Compare-PSCatToolsSavedConfig -RunningText $runningText -StartupText $startupText
+    $extraSecret = [string[]]@()
+    if (($platform.Length -gt 0) -and ($null -ne $PlatformSecret)) {
+        foreach ($key in @($PlatformSecret.Keys)) { if ([string]$key -ceq $platform) { $extraSecret = [string[]]@($PlatformSecret[$key]) } }
+    }
+    $unsaved = Compare-PSCatToolsSavedConfig -RunningText $runningText -StartupText $startupText -ExtraPattern $extraSecret
     $ageDays = $null
     $overdue = $false
     if ($null -ne $Folder.LastCheckUtc) {
@@ -901,12 +950,13 @@ function Get-PSCatToolsFleetAudit {
         [AllowEmptyCollection()][string[]]$DeviceName = @(),
         [ValidateRange(0, 36500)][int]$StaleDays = 2,
         [datetime]$NowUtc = [datetime]::UtcNow,
-        [AllowNull()][System.Collections.IDictionary]$PlatformAudit = $null
+        [AllowNull()][System.Collections.IDictionary]$PlatformAudit = $null,
+        [AllowNull()][System.Collections.IDictionary]$PlatformSecret = $null
     )
     $folders = @(Get-PSCatToolsBackupFolder -BackupRoot $BackupRoot)
     $results = [System.Collections.Generic.List[object]]::new()
     if ($DeviceName.Count -eq 0) {
-        foreach ($folder in $folders) { $results.Add((Get-PSCatToolsFolderAudit -Folder $folder -StaleDays $StaleDays -NowUtc $NowUtc -PlatformAudit $PlatformAudit)) }
+        foreach ($folder in $folders) { $results.Add((Get-PSCatToolsFolderAudit -Folder $folder -StaleDays $StaleDays -NowUtc $NowUtc -PlatformAudit $PlatformAudit -PlatformSecret $PlatformSecret)) }
         return $results.ToArray()
     }
     foreach ($name in $DeviceName) {
@@ -919,7 +969,7 @@ function Get-PSCatToolsFleetAudit {
             $results.Add([pscustomobject]@{ Platform = ''; Rules = ''; RulesFrom = ''; Device = $name; Folder = ''; RenamedTo = ''; HasConfig = $false; LastCheckUtc = $null; StoredUtc = $null; AgeDays = $null; Overdue = $false; Header = (Get-PSCatToolsConfigHeader -Text ''); Unsaved = [pscustomobject]@{ State = 'NotKnown'; OnlyRunning = @(); OnlyStartup = @() }; Secrets = @(); Findings = @() })
             continue
         }
-        $audit = Get-PSCatToolsFolderAudit -Folder $chosen[0] -StaleDays $StaleDays -NowUtc $NowUtc -PlatformAudit $PlatformAudit
+        $audit = Get-PSCatToolsFolderAudit -Folder $chosen[0] -StaleDays $StaleDays -NowUtc $NowUtc -PlatformAudit $PlatformAudit -PlatformSecret $PlatformSecret
         $audit.Device = $name
         $results.Add($audit)
     }
@@ -942,7 +992,9 @@ function Find-PSCatToolsConfigText {
         [Parameter(Mandatory = $true)][ValidateNotNullOrEmpty()][string]$Pattern,
         [switch]$Regex,
         [switch]$IncludeStartup,
-        [AllowEmptyCollection()][string[]]$DeviceName = @()
+        [AllowEmptyCollection()][string[]]$DeviceName = @(),
+        # Platform name -> the Secrets patterns of its file (Get-PSCatToolsPlatformSecret): more is hidden in the lines shown.
+        [AllowNull()][System.Collections.IDictionary]$PlatformSecret = $null
     )
     $options = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
     $expression = if ($Regex) { $Pattern } else { [regex]::Escape($Pattern) }
@@ -951,13 +1003,17 @@ function Find-PSCatToolsConfigText {
     $hits = [System.Collections.Generic.List[object]]::new()
     foreach ($folder in @(Get-PSCatToolsBackupFolder -BackupRoot $BackupRoot)) {
         if (($DeviceName.Count -gt 0) -and (@($DeviceName | Where-Object { ([string]$folder.Device -like $_) -or ([string]$folder.Folder -like $_) }).Count -eq 0)) { continue }
+        $extraSecret = [string[]]@()
+        if ((([string]$folder.Platform).Length -gt 0) -and ($null -ne $PlatformSecret)) {
+            foreach ($key in @($PlatformSecret.Keys)) { if ([string]$key -ceq [string]$folder.Platform) { $extraSecret = [string[]]@($PlatformSecret[$key]) } }
+        }
         $files = [System.Collections.Generic.List[object]]::new()
         if (([string]$folder.RunningPath).Length -gt 0) { $files.Add(@('running', [string]$folder.RunningPath)) }
         if ($IncludeStartup -and (([string]$folder.StartupPath).Length -gt 0)) { $files.Add(@('startup', [string]$folder.StartupPath)) }
         foreach ($file in $files) {
             foreach ($entry in @(ConvertTo-PSCatToolsConfigLine -Text ([System.IO.File]::ReadAllText([string]$file[1], $utf8)))) {
                 if (-not $matcher.IsMatch([string]$entry.Text)) { continue }
-                $hits.Add([pscustomobject]@{ Device = [string]$folder.Device; Folder = [string]$folder.Folder; File = [string]$file[0]; Number = [int]$entry.Number; Section = (Hide-PSCatToolsConfigSecret -Text ([string]$entry.Parent)); Text = (Hide-PSCatToolsConfigSecret -Text ([string]$entry.Text) -Section ([string]$entry.Parent)) })
+                $hits.Add([pscustomobject]@{ Device = [string]$folder.Device; Folder = [string]$folder.Folder; File = [string]$file[0]; Number = [int]$entry.Number; Section = (Hide-PSCatToolsConfigSecret -Text ([string]$entry.Parent) -ExtraPattern $extraSecret); Text = (Hide-PSCatToolsConfigSecret -Text ([string]$entry.Text) -Section ([string]$entry.Parent) -ExtraPattern $extraSecret) })
             }
         }
     }
@@ -1728,6 +1784,27 @@ function Get-PSCatToolsPlatformAudit {
     return $map
 }
 
+function Get-PSCatToolsPlatformSecret {
+    <#
+    .SYNOPSIS
+        Platform name -> the Secrets patterns of its platform file, for hiding more in lines that are shown.
+    .DESCRIPTION
+        Read-only. One entry per platform file that can be used and that lists Secrets patterns. The names are compared
+        exactly. Pass the result as -PlatformSecret to Get-PSCatToolsFleetAudit or Find-PSCatToolsConfigText.
+    #>
+    [CmdletBinding()]
+    [OutputType([hashtable])]
+    param(
+        [Parameter(Mandatory = $true)][string]$ToolRoot,
+        [AllowEmptyString()][string]$ConfigPath = ''
+    )
+    $map = [hashtable]::new([System.StringComparer]::Ordinal)
+    foreach ($record in @(Get-PSCatToolsPlatform -ToolRoot $ToolRoot -ConfigPath $ConfigPath)) {
+        if ($record.Usable -and ($null -ne $record.Definition) -and (@($record.Definition['Secrets']).Count -gt 0)) { $map[[string]$record.Name] = [string[]]@($record.Definition['Secrets']) }
+    }
+    return $map
+}
+
 function Get-PSCatToolsPlatformSummary {
     <#
     .SYNOPSIS
@@ -1781,4 +1858,4 @@ Export-ModuleMember -Function Expand-PSCatToolsPath, Test-PSCatToolsUnsetVariabl
     ConvertTo-PSCatToolsConfigLine, Test-PSCatToolsPanosConfig, Get-PSCatToolsPanosFileCheck, Get-PSCatToolsSecretStorage, Get-PSCatToolsConfigSecret, Hide-PSCatToolsConfigSecret, Get-PSCatToolsConfigHeader,
     Compare-PSCatToolsSavedConfig, Get-PSCatToolsConfigFinding, Get-PSCatToolsBackupFolder, Get-PSCatToolsFolderAudit, Get-PSCatToolsFleetAudit, Find-PSCatToolsConfigText,
     Get-PSCatToolsConfigPromptPattern, Get-PSCatToolsReportItem, Get-PSCatToolsPlatformFolder, Split-PSCatToolsPromptPattern, Get-PSCatToolsPromptRegexText, Read-PSCatToolsPlatformFile,
-    Get-PSCatToolsPlatformApproval, Get-PSCatToolsPlatform, Get-PSCatToolsPlatformCommand, Get-PSCatToolsPlatformSummary, Get-PSCatToolsPlatformAudit
+    Get-PSCatToolsPlatformApproval, Get-PSCatToolsPlatform, Get-PSCatToolsPlatformCommand, Get-PSCatToolsPlatformSummary, Get-PSCatToolsPlatformAudit, Get-PSCatToolsPlatformSecret, Hide-PSCatToolsExtraSecret

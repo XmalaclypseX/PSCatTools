@@ -641,10 +641,19 @@ Describe 'report summary, archive copies and the order at start' {
         @(Get-ChildItem -LiteralPath (Join-Path $root 'SW1') -Recurse -File | Where-Object { $_.Name -like '*.tmp-*' }).Count | Should -Be 0
     }
     It 'compares the scripts with the sums before it loads the shared module' {
-        $check = $script:ToolText.IndexOf('Test-ToolIntegrity -Directory $PSScriptRoot', [System.StringComparison]::Ordinal)
+        # a run
+        $check = $script:ToolText.IndexOf('$integrityProblems = @(Test-ToolIntegrity -Directory $PSScriptRoot)', [System.StringComparison]::Ordinal)
         $load = $script:ToolText.IndexOf('Import-Module -Name $commonModule -Force', [System.StringComparison]::Ordinal)
         $check | Should -BeGreaterThan 0
         $load | Should -BeGreaterThan $check
+        # the offline platform listing (-ListPlatforms, -PlatformFile), which has a flow of its own
+        $listCheck = $script:ToolText.IndexOf('$platformIntegrity = @(Test-ToolIntegrity -Directory $PSScriptRoot)', [System.StringComparison]::Ordinal)
+        $listLoad = $script:ToolText.IndexOf('Import-Module -Name $platformModule -Force', [System.StringComparison]::Ordinal)
+        $listCheck | Should -BeGreaterThan 0
+        $listLoad | Should -BeGreaterThan $listCheck
+        # and nowhere else is the module loaded
+        [regex]::Matches($script:ToolText, 'Import-Module -Name \$(?:commonModule|platformModule)').Count | Should -Be 2
+        [regex]::Matches($script:ToolText, 'PSCatTools\.Common\.psm1''\)').Count | Should -Be 2
         [regex]::Matches($script:ToolText, 'Import-Module -Name \$commonModule').Count | Should -Be 1
     }
     It 'also removes old archive copies for a folder whose job failed on one of its two configurations' {

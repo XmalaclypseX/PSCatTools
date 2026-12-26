@@ -611,6 +611,7 @@ function Show-Inventory {
     Write-Host ' [C] Check the saved configs: unsaved changes, secrets, weak settings (offline)'
     Write-Host ' [F] Find a text in the saved configs (offline)'
     Write-Host ' [X] Run one show command on the devices'
+    Write-Host ' [W] Platforms (device types): list them, look at a file of your own and approve it'
     Write-Host ' [Q] Quit'
 }
 
@@ -1684,9 +1685,9 @@ function Test-NewSecretName {
 function Read-PlatformList {
     # Reads the platform files through the shared module and keeps the result for this session: $script:Platforms (one
     # row per file) and $script:KnownVendors (the names a device can be given). Read-only. Returns '' or what went wrong.
-    param([AllowEmptyString()][string]$ToolRoot = $PSScriptRoot)
+    param([AllowEmptyString()][string]$ToolRoot = $PSScriptRoot, [AllowEmptyString()][string]$ConfigPath = '')
     try {
-        $script:Platforms = @(Get-PSCatToolsPlatformSummary -ToolRoot $ToolRoot)
+        $script:Platforms = @(Get-PSCatToolsPlatformSummary -ToolRoot $ToolRoot -ConfigPath $ConfigPath)
         $script:KnownVendors = @($script:Platforms | Where-Object { $_.Usable } | ForEach-Object { [string]$_.Name })
         if ($script:KnownVendors.Count -eq 0) { return "no platform file could be read from the folder 'platforms' in $ToolRoot" }
         return ''
@@ -1708,6 +1709,237 @@ function Get-PlatformText {
     if ($Field -ceq 'LoginName') { return 'Cisco-IOS-Cred' }
     if ($Field -ceq 'LoginNote') { return 'The login must be allowed to show the whole configuration of the device.' }
     return ''
+}
+
+function Get-JsonObjectExtent {
+    # Pure. Finds the root object of a JSON text and, when it has one, the value of one of its keys that is an object.
+    # Returns RootEnd (the place of the closing brace of the root object, -1 when the text is not one object), HasMembers
+    # (the root object has at least one key), ValueStart and ValueEnd (the braces of the object under -Key; -1 when the key
+    # is not there or its value is not an object). Text inside quotes is skipped, so braces in a value are not counted.
+    # A text with comments (// or /* */) is not handled: Problem says so, and the caller writes nothing.
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text, [Parameter(Mandatory = $true)][string]$Key)
+    $result = [ordered]@{ RootEnd = -1; HasMembers = $false; ValueStart = -1; ValueEnd = -1; Problem = '' }
+    $depth = 0
+    $index = 0
+    $length = $Text.Length
+    $lastKey = ''
+    $awaitValueOf = ''
+    $valueDepth = -1
+    while ($index -lt $length) {
+        $character = $Text[$index]
+        if ($character -eq '"') {
+            $start = $index
+            $index++
+            while (($index -lt $length) -and ($Text[$index] -ne '"')) { if ($Text[$index] -eq '\') { $index++ }; $index++ }
+            if ($index -ge $length) { $result['Problem'] = 'a text in quotes is not closed'; return [pscustomobject]$result }
+            if ($depth -eq 1) {
+                $result['HasMembers'] = $true
+                try { $lastKey = [string](ConvertFrom-Json -InputObject $Text.Substring($start, $index - $start + 1) -ErrorAction Stop) } catch { $lastKey = '' }
+            }
+            $index++
+            continue
+        }
+        if ($character -eq '/') { $result['Problem'] = 'the file holds a comment or a / outside quotes'; return [pscustomobject]$result }
+        if ($character -eq ':') { if ($depth -eq 1) { $awaitValueOf = $lastKey }; $index++; continue }
+        if (($character -eq '{') -or ($character -eq '[')) {
+            if (($character -eq '{') -and ($depth -eq 1) -and ($awaitValueOf -ceq $Key) -and ($result['ValueStart'] -lt 0)) { $result['ValueStart'] = $index; $valueDepth = $depth }
+            $awaitValueOf = ''
+            $depth++
+            $index++
+            continue
+        }
+        if (($character -eq '}') -or ($character -eq ']')) {
+            $depth--
+            if ($depth -lt 0) { $result['Problem'] = 'a bracket is closed that was never opened'; return [pscustomobject]$result }
+            if (($character -eq '}') -and ($depth -eq $valueDepth) -and ($result['ValueStart'] -ge 0) -and ($result['ValueEnd'] -lt 0)) { $result['ValueEnd'] = $index }
+            if (($depth -eq 0) -and ($character -eq '}')) {
+                $result['RootEnd'] = $index
+                if ($Text.Substring($index + 1).Trim().Length -gt 0) { $result['Problem'] = 'there is text after the end of the JSON object'; $result['RootEnd'] = -1 }
+                return [pscustomobject]$result
+            }
+            $index++
+            continue
+        }
+        if (-not [char]::IsWhiteSpace($character)) { if (($depth -eq 1) -and ($character -ne ',')) { $awaitValueOf = '' } }
+        $index++
+    }
+    $result['Problem'] = 'the JSON object is not closed'
+    return [pscustomobject]$result
+}
+
+function Get-ApprovalText {
+    # Pure. The text of settings.json with one platform approved: ApprovedPlatforms.<Name> = { Sha256, ApprovedUtc }. Every
+    # other character of the file stays as it is. An entry that is already there for the name is replaced; the other
+    # entries of ApprovedPlatforms are kept. Throws, with nothing changed, when the file cannot be edited safely; the
+    # message then holds the lines to add by hand.
+    param(
+        [Parameter(Mandatory = $true)][string]$Text,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$Sha256,
+        [Parameter(Mandatory = $true)][string]$ApprovedUtc
+    )
+    if ($Name -cnotmatch $script:SafeNameRegex) { throw "'$Name' is not a platform name." }
+    if ($Sha256 -notmatch '^[0-9A-Fa-f]{64}\z') { throw 'The hash of the platform file is not a SHA-256 hash.' }
+    $byHand = ('"ApprovedPlatforms": {{ "{0}": {{ "Sha256": "{1}", "ApprovedUtc": "{2}" }} }}' -f $Name, $Sha256.ToUpperInvariant(), $ApprovedUtc)
+    $before = ConvertFrom-Json -InputObject $Text -AsHashtable -DateKind String -ErrorAction Stop
+    if ($before -isnot [System.Collections.IDictionary]) { throw 'settings.json does not hold a JSON object. Nothing was written.' }
+    $sectionKey = ''
+    foreach ($key in @($before.Keys)) { if ([string]$key -ieq 'ApprovedPlatforms') { $sectionKey = [string]$key } }
+    $entries = [ordered]@{}
+    if ($sectionKey.Length -gt 0) {
+        if ($before[$sectionKey] -isnot [System.Collections.IDictionary]) { throw "settings.json has an ApprovedPlatforms entry that is not a JSON object. Nothing was written: correct it by hand to $byHand" }
+        foreach ($key in @($before[$sectionKey].Keys)) { if ([string]$key -ine $Name) { $entries[[string]$key] = $before[$sectionKey][$key] } }
+    }
+    $entries[$Name] = [ordered]@{ Sha256 = $Sha256.ToUpperInvariant(); ApprovedUtc = $ApprovedUtc }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $names = @($entries.Keys)
+    for ($i = 0; $i -lt $names.Count; $i++) {
+        $comma = if ($i -lt ($names.Count - 1)) { ',' } else { '' }
+        $lines.Add(('    {0}: {1}{2}' -f (ConvertTo-Json -InputObject ([string]$names[$i]) -Compress), (ConvertTo-Json -InputObject $entries[$names[$i]] -Compress -Depth 4), $comma))
+    }
+    $newline = if ($Text.Contains("`r`n")) { "`r`n" } else { "`n" }
+    $objectText = '{' + $newline + ($lines -join $newline) + $newline + '  }'
+    $extent = Get-JsonObjectExtent -Text $Text -Key $(if ($sectionKey.Length -gt 0) { $sectionKey } else { 'ApprovedPlatforms' })
+    if (([string]$extent.Problem).Length -gt 0) { throw "settings.json cannot be edited by this menu ($([string]$extent.Problem)). Nothing was written. Add this by hand as a key of the outermost object: $byHand" }
+    $newText = ''
+    if ($sectionKey.Length -gt 0) {
+        if (($extent.ValueStart -lt 0) -or ($extent.ValueEnd -lt $extent.ValueStart)) { throw "The ApprovedPlatforms entry of settings.json was not found in its text. Nothing was written. Change it by hand to hold: $byHand" }
+        $newText = $Text.Substring(0, $extent.ValueStart) + $objectText + $Text.Substring($extent.ValueEnd + 1)
+    } else {
+        if ($extent.RootEnd -lt 0) { throw "The end of settings.json was not found. Nothing was written. Add this by hand as a key of the outermost object: $byHand" }
+        $head = $Text.Substring(0, $extent.RootEnd).TrimEnd()
+        $separator = if ($extent.HasMembers) { ',' } else { '' }
+        $newText = $head + $separator + $newline + '  "ApprovedPlatforms": ' + $objectText + $newline + $Text.Substring($extent.RootEnd)
+    }
+    # The new text must hold exactly the intended approvals, and nothing else may differ.
+    $after = ConvertFrom-Json -InputObject $newText -AsHashtable -DateKind String -ErrorAction Stop
+    $afterKey = ''
+    foreach ($key in @($after.Keys)) { if ([string]$key -ieq 'ApprovedPlatforms') { if ($afterKey.Length -gt 0) { throw 'Internal check failed: ApprovedPlatforms would be there twice. Nothing was written.' }; $afterKey = [string]$key } }
+    if ($afterKey.Length -eq 0) { throw 'Internal check failed: ApprovedPlatforms would not be in the file. Nothing was written.' }
+    if ((ConvertTo-Json -InputObject $after[$afterKey] -Depth 6 -Compress) -cne (ConvertTo-Json -InputObject $entries -Depth 6 -Compress)) { throw 'Internal check failed: ApprovedPlatforms would not hold the intended entries. Nothing was written.' }
+    $restBefore = [ordered]@{}
+    foreach ($key in @($before.Keys | Sort-Object)) { if ([string]$key -ine 'ApprovedPlatforms') { $restBefore[[string]$key] = $before[$key] } }
+    $restAfter = [ordered]@{}
+    foreach ($key in @($after.Keys | Sort-Object)) { if ([string]$key -ine 'ApprovedPlatforms') { $restAfter[[string]$key] = $after[$key] } }
+    if ((ConvertTo-Json -InputObject $restBefore -Depth 32 -Compress) -cne (ConvertTo-Json -InputObject $restAfter -Depth 32 -Compress)) { throw 'Internal check failed: something other than ApprovedPlatforms would change. Nothing was written.' }
+    return $newText
+}
+
+function Save-PlatformApproval {
+    # CHANGE ACTION: writes ApprovedPlatforms.<Name> (the SHA-256 hash of the platform file) into settings.json and nothing else.
+    # Same safety steps as Save-DataFolder: the file must not have changed since it was read, a dated copy is made and
+    # checked, the new file is written (temporary file, then replace) and read back. -WhatIf and a declined -Confirm
+    # write nothing. Sets $script:SaveResult: 'Written', 'Planned' or 'Failed'.
+    param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)][string]$Sha256)
+    $script:SaveResult = 'Failed'
+    $settingsPath = [System.IO.Path]::Combine($script:ConfigDir, 'settings.json')
+    if (-not [System.IO.File]::Exists($settingsPath)) { throw 'settings.json was not found. Nothing was written.' }
+    $file = Read-SettingsFile -Path $settingsPath
+    $text = [string]$file.Text
+    $approvedUtc = [datetime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
+    $newText = Get-ApprovalText -Text $text -Name $Name -Sha256 $Sha256 -ApprovedUtc $approvedUtc
+    $summary = "approve the platform file of '$Name' (ApprovedPlatforms.$Name.Sha256 = $($Sha256.ToUpperInvariant()))"
+    if (-not $script:Cmdlet.ShouldProcess($settingsPath, $summary)) {
+        $script:SaveResult = 'Planned'
+        Write-Host '  Plan only: settings.json was not changed, so the platform is not approved.' -ForegroundColor Yellow
+        return
+    }
+    $live = Read-SettingsFile -Path $settingsPath
+    if (([string]$live.Text -cne $text) -or ([bool]$live.HasBom -ne [bool]$file.HasBom)) { throw 'settings.json changed on disk after it was read. Nothing was written: repeat the action.' }
+    $hashBefore = (Get-FileHash -LiteralPath $settingsPath -Algorithm SHA256 -ErrorAction Stop).Hash
+    $stamp = [datetime]::Now.ToString('yyyyMMdd-HHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
+    $backupPath = '{0}.pre-manage-{1}' -f $settingsPath, $stamp
+    [System.IO.File]::Copy($settingsPath, $backupPath, $false)
+    if ((Get-FileHash -LiteralPath $backupPath -Algorithm SHA256 -ErrorAction Stop).Hash -ne $hashBefore) { throw ('The backup copy {0} does not match the original. settings.json was not changed.' -f $backupPath) }
+    $newBytes = ConvertTo-SettingsByte -Text $newText -HasBom ([bool]$file.HasBom)
+    if ($null -ne [System.IO.FileInfo]::new($settingsPath).LinkTarget) {
+        try { [System.IO.File]::WriteAllBytes($settingsPath, $newBytes) }
+        catch { throw ('settings.json is a link and was written in place; that write failed ({0}). The file may be incomplete. Restore it from {1}.' -f $_.Exception.Message, $backupPath) }
+    } else {
+        $tempPath = '{0}.tmp-{1}' -f $settingsPath, [guid]::NewGuid().ToString('N')
+        try {
+            [System.IO.File]::WriteAllBytes($tempPath, $newBytes)
+            [System.IO.File]::Move($tempPath, $settingsPath, $true)
+        } catch {
+            if ([System.IO.File]::Exists($tempPath)) { [System.IO.File]::Delete($tempPath) }
+            throw
+        }
+    }
+    $written = Read-SettingsFile -Path $settingsPath
+    if (([string]$written.Text -cne $newText) -or ([bool]$written.HasBom -ne [bool]$file.HasBom)) { throw ('Read-back check FAILED: settings.json does not hold what was intended. Restore it from {0}.' -f $backupPath) }
+    $script:SaveResult = 'Written'
+    Write-Host ('  Written and read back: {0}' -f $summary) -ForegroundColor Green
+    Write-Host ('  Backup of the previous file: {0}' -f $backupPath)
+}
+
+function Invoke-ToolPlatformList {
+    # Runs the tool's offline platform listing for one platform (-ListPlatforms -PlatformName): what the file can make the
+    # tool send, and what the read-only guard says to each command. No network, no secrets, no files (per the tool).
+    # Returns Exit (-1: the tool is not there, -2: it could not be started) and Output (its lines).
+    param([Parameter(Mandatory = $true)][string]$Name)
+    if (-not [System.IO.File]::Exists($script:ToolPath)) { return [pscustomobject]@{ Exit = -1; Output = @() } }
+    try {
+        $output = & $script:PwshPath -NoProfile -File $script:ToolPath -ConfigPath $script:ConfigDir -ListPlatforms -PlatformName $Name
+        return [pscustomobject]@{ Exit = [int]$LASTEXITCODE; Output = @($output | ForEach-Object { [string]$_ }) }
+    } catch {
+        return [pscustomobject]@{ Exit = -2; Output = @([string]$_.Exception.Message) }
+    }
+}
+
+function Invoke-PlatformMenu {
+    # [W]: lists every platform file and its state. For a file of your own it shows every command the file can make the
+    # tool send and any broad permission it asks for, and approves it when you type its name. The approval is the SHA-256
+    # hash of the file in settings.json: when the file changes, the approval ends.
+    Write-Host ''
+    Write-Host 'PLATFORMS (device types). One JSON file each; a file holds data only, nothing in it is ever run.' -ForegroundColor Cyan
+    $problem = Read-PlatformList -ToolRoot $PSScriptRoot -ConfigPath $script:ConfigDir
+    if ($problem.Length -gt 0) { Write-Host ('  The platform files could not be read: {0}' -f $problem) -ForegroundColor Yellow }
+    $rows = @($script:Platforms)
+    if ($rows.Count -eq 0) { return }
+    for ($i = 0; $i -lt $rows.Count; $i++) {
+        $stateText = switch ([string]$rows[$i].State) {
+            'Shipped'     { 'comes with the tool' }
+            'Approved'    { 'your file, approved' }
+            'NotApproved' { 'your file, NOT APPROVED (its devices fail with PlatformNotApproved)' }
+            'Changed'     { 'your file, CHANGED after its approval (its devices fail with PlatformNotApproved)' }
+            default       { 'cannot be used: ' + (@($rows[$i].Problems) | Select-Object -First 1) }
+        }
+        Write-Host ('  {0,2}  {1,-20} {2}' -f ($i + 1), $rows[$i].Name, $stateText)
+    }
+    Write-Host ('  Your own platform files belong in: {0}' -f [System.IO.Path]::Combine($script:ConfigDir, 'platforms.local'))
+    $names = [string[]]@($rows | ForEach-Object { [string]$_.Name })
+    $chosen = Read-Choice -Title 'Show a platform (Enter = back)' -Options $names -Default ''
+    if ($chosen.Length -eq 0) { return }
+    $row = @($rows | Where-Object { [string]$_.Name -ceq $chosen })[0]
+    $listing = Invoke-ToolPlatformList -Name ([string]$row.Name)
+    Write-Host ''
+    foreach ($line in @($listing.Output)) { Write-Host ('  ' + $line) }
+    if ($listing.Exit -eq -1) { Write-Host '  Invoke-PSCatToolsReadOnly.ps1 is not in this script''s folder, so the commands could not be checked. Nothing can be approved.' -ForegroundColor Yellow; return }
+    if ($listing.Exit -eq -2) { Write-Host '  The tool could not be started, so the commands could not be checked. Nothing can be approved.' -ForegroundColor Yellow; return }
+    if ([string]$row.Source -ceq 'Shipped') { Write-Host '  This platform comes with the tool: there is nothing to approve.'; return }
+    if ($listing.Exit -ne 0) { Write-Host '  This file cannot be approved as it is: correct what is listed above (PROBLEM and REFUSED), then come back.' -ForegroundColor Yellow; return }
+    if ([string]$row.State -ceq 'Approved') { Write-Host '  This file is approved. When the file changes, the approval ends by itself. To withdraw it now, remove the file or its entry under ApprovedPlatforms in settings.json.'; return }
+    Write-Host ''
+    Write-Host '  Approving means: from the next run on, the tool sends the commands listed above to every device of this platform.' -ForegroundColor Yellow
+    Write-Host '  Read the list. The read-only guard has accepted each command, but only you know whether it is harmless on this device type.'
+    if (@($row.Commands).Count -gt 0 -and [bool]$row.AllowAnyShow) { Write-Host '  This file also asks for a broad permission (AllowAnyShow): any command that starts with show may be sent.' -ForegroundColor Yellow }
+    $typed = Read-Text -Prompt ("  Type the name of the platform ({0}) to approve this file, or Enter to leave it unapproved" -f $row.Name)
+    if ($typed -cne [string]$row.Name) { Write-Host '  Not approved. Nothing was changed.'; return }
+    # The file that is approved is the file that was shown: it must not have changed in between.
+    $again = @(Get-PSCatToolsPlatformSummary -ToolRoot $PSScriptRoot -ConfigPath $script:ConfigDir | Where-Object { [string]$_.Name -ceq [string]$row.Name })
+    $shownHash = @(@($listing.Output) | ForEach-Object { if ($_ -match 'SHA-256:\s*([0-9A-Fa-f]{64})') { $Matches[1].ToUpperInvariant() } })
+    if (($again.Count -ne 1) -or ([string]$again[0].Sha256 -ine [string]$row.Sha256) -or ($shownHash.Count -ne 1) -or ($shownHash[0] -ine [string]$row.Sha256)) {
+        Write-Host '  The file changed while it was shown. Nothing was approved: choose W again and read the new list.' -ForegroundColor Yellow
+        return
+    }
+    Save-PlatformApproval -Name ([string]$row.Name) -Sha256 ([string]$row.Sha256)
+    if ($script:SaveResult -cne 'Written') { return }
+    $null = Read-PlatformList -ToolRoot $PSScriptRoot -ConfigPath $script:ConfigDir
+    $now = @($script:Platforms | Where-Object { [string]$_.Name -ceq [string]$row.Name })
+    if (($now.Count -eq 1) -and ([string]$now[0].State -ceq 'Approved')) { Write-Host ("  '{0}' is approved. A device can be given this platform with [A] or [E]." -f $row.Name) -ForegroundColor Green }
+    else { Write-Host '  settings.json was written, but the file does not show as approved. Choose W again to see why.' -ForegroundColor Yellow }
+    Invoke-ToolValidateOnly
+    if ($script:ValidateExit -ge 0) { Write-Host ('  Tool pre-flight (-ValidateOnly): exit {0}. {1}' -f $script:ValidateExit, (Get-PreflightSummary)) }
 }
 
 function Get-DefaultSecretName {
@@ -2030,7 +2262,8 @@ function Get-BackupRoot {
 
 function Get-ZipPlan {
     # One record per file the zip backup would hold: Path (source), Entry (name inside the zip), Length, Group (for the summary).
-    # Tool files: settings.json, inventory.json, activities.json and their .pre-manage-<stamp> safety copies. Switch files: for every
+    # Tool files: settings.json, inventory.json, activities.json, their .pre-manage-<stamp> safety copies and your own
+    # platform files (platforms.local). Switch files: for every
     # device folder under BackupRoot, owner.json, last-backup.json and the files the tool wrote directly in Current and Archive. Links and junctions are not followed. Everything left out is named in $script:ZipSkipped.
     # Always call it as @(Get-ZipPlan ...).
     param([AllowEmptyString()][string]$BackupRoot = '')
@@ -2049,6 +2282,20 @@ function Get-ZipPlan {
     foreach ($copy in @([System.IO.DirectoryInfo]::new($script:ConfigDir).GetFiles() | Where-Object { $_.Name -cmatch '^(?:settings|inventory|activities)\.json\.pre-manage-[0-9]{8}-[0-9]{6}\z' } | Sort-Object -Property Name)) {
         if (($copy.Attributes -band $reparse) -eq $reparse) { $script:ZipSkipped.Add(('{0} (link)' -f $copy.Name)); continue }
         [pscustomobject]@{ Path = $copy.FullName; Entry = ('Config/{0}' -f $copy.Name); Length = [long]$copy.Length; Group = 'Tool configuration' }
+    }
+    # Your own platform files (platforms.local beside settings.json): without them a restored list of devices would name
+    # platforms the tool does not know. Their approvals are in settings.json, which is in the zip as well.
+    $localPlatforms = [System.IO.Path]::Combine($script:ConfigDir, 'platforms.local')
+    if ([System.IO.Directory]::Exists($localPlatforms)) {
+        $localInfo = [System.IO.DirectoryInfo]::new($localPlatforms)
+        if (($localInfo.Attributes -band $reparse) -eq $reparse) { $script:ZipSkipped.Add('platforms.local (link or junction)') }
+        else {
+            foreach ($file in @($localInfo.GetFiles() | Sort-Object -Property Name)) {
+                if (($file.Attributes -band $reparse) -eq $reparse) { $script:ZipSkipped.Add(('platforms.local\{0} (link)' -f $file.Name)); continue }
+                if ($file.Name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.json\z') { $script:ZipSkipped.Add(('platforms.local\{0} (not a platform file)' -f $file.Name)); continue }
+                [pscustomobject]@{ Path = $file.FullName; Entry = ('Config/platforms.local/{0}' -f $file.Name); Length = [long]$file.Length; Group = 'Tool configuration' }
+            }
+        }
     }
     if (($BackupRoot.Length -eq 0) -or (-not [System.IO.Directory]::Exists($BackupRoot))) { return }
     $rootInfo = [System.IO.DirectoryInfo]::new($BackupRoot)
@@ -2443,7 +2690,9 @@ try {
     $commonModule = [System.IO.Path]::Combine($PSScriptRoot, 'PSCatTools.Common.psm1')
     if (-not [System.IO.File]::Exists($commonModule)) { throw "PSCatTools.Common.psm1 was not found next to this script ($PSScriptRoot). Unpack the whole PSCatTools zip into one folder." }
     Import-Module -Name $commonModule -Force -ErrorAction Stop
-    $platformProblem = Read-PlatformList -ToolRoot $PSScriptRoot
+    $platformProblem = Read-PlatformList -ToolRoot $PSScriptRoot -ConfigPath $script:ConfigDir
+    $waiting = @($script:Platforms | Where-Object { ([string]$_.State -ceq 'NotApproved') -or ([string]$_.State -ceq 'Changed') })
+    if ($waiting.Count -gt 0) { Write-Host ('Note: {0} platform file(s) of your own are not approved ({1}). Devices of these platforms fail until you approve the file with [W].' -f $waiting.Count, (@($waiting | ForEach-Object { [string]$_.Name }) -join ', ')) -ForegroundColor Yellow }
     if ($platformProblem.Length -gt 0) { Write-Host ('Note: the platform files could not be used ({0}). Adding a device and changing a platform are off.' -f $platformProblem) -ForegroundColor Yellow }
     if (-not (Get-Module -Name 'Posh-SSH')) { Import-Module -Name 'Posh-SSH' -MinimumVersion '4.0.0' -ErrorAction Stop }
     $loadedModule = Get-Module -Name 'Posh-SSH' | Select-Object -First 1
@@ -2559,6 +2808,8 @@ while (-not $done) {
             Invoke-FindInConfigs
         } elseif ($choice -eq 'X') {
             Invoke-OneOffCommand -State $state
+        } elseif ($choice -eq 'W') {
+            Invoke-PlatformMenu
         } elseif ($choice.Length -gt 0) {
             Write-Host '  Unknown choice.' -ForegroundColor Yellow
         }

@@ -832,3 +832,433 @@ Describe 'the other scripts read the platform list from the loader' {
         $checkText | Should -Match 'Get-PSCatToolsFleetAudit -BackupRoot \$backupRoot -StaleDays \$staleDays -PlatformAudit \$platformAudit'
     }
 }
+
+Describe 'your own platform files: approval, and what happens without it' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'PSCatTools.TestDevice.ps1')
+        $script:SourceRoot7 = (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
+        $script:Pwsh = (Get-Process -Id $PID).Path
+        function Import-MenuFunction {
+            param([string[]]$Name)
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:SourceRoot7 'Manage-PSCatToolsDevices.ps1'), [ref]$null, [ref]$null)
+            return @($ast.FindAll({ ($args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst]) -and ($args[0].Name -in $Name) }, $true) | ForEach-Object { $_.Extent.Text })
+        }
+        foreach ($text in @(Import-MenuFunction -Name 'Get-JsonObjectExtent', 'Get-ApprovalText', 'Get-ZipPlan')) { . ([scriptblock]::Create($text)) }
+        $script:SafeNameRegex = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'
+
+        function New-FullExample {
+            # The example of the design plan with a list for every sample job, so that a device of it can run all of them.
+            $definition = New-ExampleDefinition
+            $definition['Reports'] = [ordered]@{
+                Version = @([ordered]@{ Command = 'show version' }); Inventory = @([ordered]@{ Command = 'show inventory' }); Arp = @([ordered]@{ Command = 'show arp' })
+                Mac = @([ordered]@{ Command = 'show mac table' }); Interfaces = @([ordered]@{ Command = 'show interfaces' }); Neighbors = @([ordered]@{ Command = 'show lldp neighbors' })
+            }
+            $definition['CommandSets'] = [ordered]@{ Health = @('show clock', 'show version'); AuthDiscovery = @('show users') }
+            return $definition
+        }
+        function New-ConfigFolder {
+            # A settings folder with the sample settings and jobs, one Cisco switch, one device of the example platform, and
+            # the example platform file in platforms.local (not approved).
+            param($Definition = (New-FullExample))
+            $config = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory((Join-Path $config 'platforms.local'))
+            foreach ($name in 'settings.json', 'activities.json') { Copy-Item -LiteralPath (Join-Path $script:SourceRoot7 $name) -Destination $config }
+            $inventory = [ordered]@{
+                Groups  = @([ordered]@{ Name = 'Access-Switches'; Devices = @('SW-1') }, [ordered]@{ Name = 'Core-Switches'; Devices = @() }, [ordered]@{ Name = 'Firewalls'; Devices = @('EX-1') })
+                Devices = @(
+                    [ordered]@{ Name = 'SW-1'; Address = '192.0.2.11'; VendorProfile = 'Cisco.IOS'; Port = 22; CredentialSecretName = 'Cisco-IOS-Cred'; Enabled = $true }
+                    [ordered]@{ Name = 'EX-1'; Address = '192.0.2.61'; VendorProfile = 'Example.OS'; Port = 22; CredentialSecretName = 'Example-Cred'; Enabled = $true }
+                )
+            }
+            [System.IO.File]::WriteAllText((Join-Path $config 'inventory.json'), (ConvertTo-Json -InputObject $inventory -Depth 6))
+            $file = Write-PlatformFile -Folder (Join-Path $config 'platforms.local') -Definition $Definition
+            return [pscustomobject]@{ Path = $config; File = $file; Settings = (Join-Path $config 'settings.json') }
+        }
+        function Approve-Example {
+            # What the menu writes when the name is typed: the hash of the file under ApprovedPlatforms in settings.json.
+            param($Config, [string]$Name = 'Example.OS')
+            $hash = (Get-FileHash -LiteralPath $Config.File -Algorithm SHA256).Hash
+            $text = [System.IO.File]::ReadAllText($Config.Settings)
+            [System.IO.File]::WriteAllText($Config.Settings, (Get-ApprovalText -Text $text -Name $Name -Sha256 $hash -ApprovedUtc '2026-12-26T12:00:00Z'))
+        }
+        function Get-Plan {
+            param($Config)
+            $script:ParentLog.Clear()
+            Initialize-PlatformTable -ToolRoot $script:SourceRoot7 -ConfigPath $Config.Path 6>$null
+            $settings = (Get-Settings -Path $Config.Settings -Strict $false).Settings
+            $inventory = Get-Inventory -Path (Join-Path $Config.Path 'inventory.json') -Strict $false
+            $activities = @(Get-Activities -Path (Join-Path $Config.Path 'activities.json'))
+            return (Resolve-RunPlan -Inventory $inventory -Activity $activities -Settings $settings -ActivityName @('*') -DeviceFilter $null -GroupFilter $null -OnlyPair $null)
+        }
+        function Invoke-Tool {
+            # The tool as a process of its own, as the menu and a scheduled task start it. Returns its exit code and its lines.
+            param([string[]]$Argument)
+            $output = & $script:Pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $script:SourceRoot7 'Invoke-PSCatToolsReadOnly.ps1') @Argument 2>&1
+            return [pscustomobject]@{ Exit = $LASTEXITCODE; Text = (@($output | ForEach-Object { [string]$_ }) -join "`n") }
+        }
+    }
+    AfterAll { Initialize-PlatformTable -ToolRoot $script:TestSourceRoot }
+
+    Context 'a file that is not approved' {
+        It 'fails only the devices of that platform, with PlatformNotApproved, and never resolves or contacts them' {
+            $plan = Get-Plan -Config (New-ConfigFolder)
+            @($plan.Work | ForEach-Object { $_.Device.Name }) | Should -Be @('SW-1')
+            @($plan.Work[0].Activities).Count | Should -Be 7
+            $failed = @($plan.BlockedResults)
+            $failed.Count | Should -Be 7
+            @($failed | ForEach-Object { $_.Device } | Sort-Object -Unique) | Should -Be @('EX-1')
+            @($failed | ForEach-Object { $_.Status } | Sort-Object -Unique) | Should -Be @('Failed')
+            @($failed | ForEach-Object { $_.ErrorCategory } | Sort-Object -Unique) | Should -Be @('PlatformNotApproved')
+            $failed[0].Message | Should -Match 'platforms\.local\\Example\.OS\.json has not been approved'
+            $failed[0].Hint | Should -Match 'choose W'
+            $rows = @($plan.Rows | Where-Object { $_.Device -eq 'EX-1' })
+            $rows.Count | Should -Be 1
+            $rows[0].Scope | Should -Be '(platform)'
+            $rows[0].Allowed | Should -BeFalse
+            $rows[0].Rule | Should -Be 'PlatformNotApproved'
+            @($plan.Rows | Where-Object { ($_.Device -eq 'SW-1') -and (-not $_.Allowed) }).Count | Should -Be 0
+            @($script:ParentLog | Where-Object { $_.event -eq 'PlatformNotApproved' }).Count | Should -Be 8   # one for the file, one per job
+            Get-PlatformName | Should -Not -Contain 'Example.OS'
+            Get-PlatformName -IncludeUnusable | Should -Contain 'Example.OS'
+        }
+        It 'still refuses a device whose platform has no file at all' {
+            $config = New-ConfigFolder
+            $text = [System.IO.File]::ReadAllText((Join-Path $config.Path 'inventory.json')).Replace('"Example.OS"', '"Other.OS"')
+            [System.IO.File]::WriteAllText((Join-Path $config.Path 'inventory.json'), $text)
+            { Get-Plan -Config $config } | Should -Throw -ExpectedMessage "*VendorProfile 'Other.OS' must be one of: Cisco.IOS, Cisco.IOSXE, Cisco.NXOS, PaloAlto.PANOS*"
+        }
+        It 'does not offer the platform for a new device in the menu or the setup' {
+            $config = New-ConfigFolder
+            $rows = @(Get-PSCatToolsPlatformSummary -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path)
+            $own = @($rows | Where-Object Name -eq 'Example.OS')[0]
+            $own.State | Should -Be 'NotApproved'
+            $own.Usable | Should -BeFalse
+            @($rows | Where-Object { $_.Usable } | ForEach-Object { $_.Name }) | Should -Be @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')
+        }
+        It 'says so in the pre-flight of the tool, with exit code 2, and writes nothing' {
+            $config = New-ConfigFolder
+            $before = @(Get-ChildItem -LiteralPath $config.Path -Recurse -File | ForEach-Object { '{0}|{1}' -f $_.FullName, (Get-FileHash -LiteralPath $_.FullName).Hash })
+            $run = Invoke-Tool -Argument '-ConfigPath', $config.Path, '-ValidateOnly'
+            $run.Exit | Should -Be 2
+            $run.Text | Should -Match 'has not been approved, so it is not used'
+            $run.Text | Should -Match 'Pre-flight: \d+ command\(s\) checked, 0 blocked by the read-only policy'
+            $run.Text | Should -Match 'Pre-flight: 1 device\(s\) will fail because their platform file is not approved or not valid: EX-1 \(Example\.OS\)'
+            @(Get-ChildItem -LiteralPath $config.Path -Recurse -File | ForEach-Object { '{0}|{1}' -f $_.FullName, (Get-FileHash -LiteralPath $_.FullName).Hash }) | Should -Be $before
+        }
+    }
+
+    Context 'an approved file' {
+        It 'is used: the device runs every sample job with the commands of its file, and the guard accepts each one' {
+            $config = New-ConfigFolder
+            Approve-Example -Config $config
+            $plan = Get-Plan -Config $config
+            @($plan.BlockedResults).Count | Should -Be 0
+            @($plan.Work | ForEach-Object { $_.Device.Name } | Sort-Object) | Should -Be @('EX-1', 'SW-1')
+            $example = @($plan.Work | Where-Object { $_.Device.Name -eq 'EX-1' })[0]
+            @($example.Activities).Count | Should -Be 7
+            $rows = @($plan.Rows | Where-Object { $_.Device -eq 'EX-1' })
+            @($rows | Where-Object { -not $_.Allowed }).Count | Should -Be 0
+            @($rows | ForEach-Object { $_.Command } | Sort-Object -Unique) | Should -Be @('exit', 'show arp', 'show clock', 'show interfaces', 'show inventory', 'show lldp neighbors', 'show mac table', 'show running-config', 'show users', 'show version', 'terminal length 0')
+            $example.Profile.GuardRules.AllowAnyShow | Should -BeFalse
+            @($script:ParentLog | Where-Object { $_.event -in 'PlatformNotApproved', 'PlatformInvalid' }).Count | Should -Be 0
+        }
+        It 'passes the pre-flight of the tool with exit code 0' {
+            $config = New-ConfigFolder
+            Approve-Example -Config $config
+            $run = Invoke-Tool -Argument '-ConfigPath', $config.Path, '-ValidateOnly'
+            $run.Exit | Should -Be 0
+            $run.Text | Should -Not -Match 'will fail because their platform file'
+            $run.Text | Should -Match 'EX-1\s+Backup\.Running\s+\S+\s+True\s+\S+\s+show running-config'
+        }
+        It 'loses its approval when the file is edited afterwards, even by one character' {
+            $config = New-ConfigFolder
+            Approve-Example -Config $config
+            [System.IO.File]::AppendAllText($config.File, ' ')
+            $plan = Get-Plan -Config $config
+            @($plan.Work | ForEach-Object { $_.Device.Name }) | Should -Be @('SW-1')
+            @($plan.BlockedResults | ForEach-Object { $_.ErrorCategory } | Sort-Object -Unique) | Should -Be @('PlatformNotApproved')
+            $plan.BlockedResults[0].Message | Should -Match 'was changed after it was approved, so its approval has ended'
+            @(Get-PSCatToolsPlatformSummary -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path | Where-Object Name -eq 'Example.OS')[0].State | Should -Be 'Changed'
+        }
+        It 'is not approved by the hash of another file, or by an entry for another name' {
+            $config = New-ConfigFolder
+            $text = [System.IO.File]::ReadAllText($config.Settings)
+            [System.IO.File]::WriteAllText($config.Settings, (Get-ApprovalText -Text $text -Name 'Example.OS' -Sha256 ('A' * 64) -ApprovedUtc '2026-12-26T12:00:00Z'))
+            @((Get-Plan -Config $config).BlockedResults | ForEach-Object { $_.ErrorCategory } | Sort-Object -Unique) | Should -Be @('PlatformNotApproved')
+            $other = New-ConfigFolder
+            Approve-Example -Config $other -Name 'Example.Other'
+            @((Get-Plan -Config $other).BlockedResults | ForEach-Object { $_.ErrorCategory } | Sort-Object -Unique) | Should -Be @('PlatformNotApproved')
+        }
+    }
+
+    Context 'hostile files' {
+        It 'refuses <Case>, whatever the file lists, and the device fails with PlatformInvalid although the file was approved' -ForEach @(
+            @{ Case = 'a blocked verb as the backup command'; Change = { param($d) $d['Backup']['RunningConfig'] = 'copy running-config tftp://192.0.2.9/x' }; Rule = '.' }
+            @{ Case = 'configure terminal as an extra command'; Change = { param($d) $d['ExtraReadOnlyCommands'] = @('configure terminal') }; Rule = '.' }
+            @{ Case = 'reload in a command set'; Change = { param($d) $d['CommandSets']['Health'] = @('show clock', 'reload in 5') }; Rule = 'BlockedVerb' }
+            @{ Case = 'delete as a report command'; Change = { param($d) $d['Reports']['Version'] = @([ordered]@{ Command = 'delete flash:config.text' }) }; Rule = 'BlockedVerb' }
+            @{ Case = 'set as an extra command'; Change = { param($d) $d['ExtraReadOnlyCommands'] = @('set system hostname x') }; Rule = '.' }
+            @{ Case = 'a redirect after a show command'; Change = { param($d) $d['Reports']['Version'] = @([ordered]@{ Command = 'show version | redirect tftp://192.0.2.9/x' }) }; Rule = '.' }
+            @{ Case = 'a redirect with > in a show command'; Change = { param($d) $d['CommandSets']['Health'] = @('show running-config > flash:x') }; Rule = '.' }
+            @{ Case = 'a second command hidden behind a semicolon'; Change = { param($d) $d['CommandSets']['Health'] = @('show clock ; reload') }; Rule = '.' }
+            @{ Case = 'a pipe to a command that writes'; Change = { param($d) $d['Reports']['Arp'] = @([ordered]@{ Command = 'show arp | tee flash:arp.txt' }) }; Rule = '.' }
+            @{ Case = 'a pipe hidden in a backup command'; Change = { param($d) $d['Backup']['RunningConfig'] = 'show running-config | append flash:x' }; Rule = '.' }
+            @{ Case = 'an extra command that leaves the session'; Change = { param($d) $d['ExtraReadOnlyCommands'] = @('logout') }; Rule = '.' }
+            @{ Case = 'enable as an extra command'; Change = { param($d) $d['ExtraReadOnlyCommands'] = @('enable') }; Rule = '.' }
+        ) {
+            $definition = New-FullExample
+            & $Change $definition
+            $config = New-ConfigFolder -Definition $definition
+            $record = @(Get-PSCatToolsPlatform -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path | Where-Object Name -eq 'Example.OS')[0]
+            if ($record.Valid) {
+                # the form of the file is right: then the guard is what refuses it
+                $report = @(Get-PlatformReport -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path -Name 'Example.OS')[0]
+                $report.Refused | Should -BeGreaterThan 0
+                $report.Passed | Should -BeFalse
+                @($report.Commands | Where-Object { -not $_.Allowed })[0].Rule | Should -Match $Rule
+                Approve-Example -Config $config
+            }
+            $plan = Get-Plan -Config $config
+            @($plan.Work | ForEach-Object { $_.Device.Name }) | Should -Be @('SW-1')
+            @($plan.BlockedResults | ForEach-Object { $_.ErrorCategory } | Sort-Object -Unique) | Should -Be @('PlatformInvalid')
+            Get-PlatformName | Should -Not -Contain 'Example.OS'
+        }
+        It 'refuses a paging command that is not on the list in the tool' -ForEach @(
+            @{ Paging = 'terminal pager 0' }, @{ Paging = 'set cli scripting-mode on' }, @{ Paging = 'screen-length 0 temporary' }, @{ Paging = 'no page' }
+        ) {
+            $definition = New-FullExample
+            $definition['Session']['PagingCommand'] = $Paging
+            $config = New-ConfigFolder -Definition $definition
+            $record = @(Get-PSCatToolsPlatform -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path | Where-Object Name -eq 'Example.OS')[0]
+            $refusedByForm = -not $record.Valid
+            $refusedByGuard = $false
+            if ($record.Valid) { $refusedByGuard = (@(Get-PlatformReport -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path -Name 'Example.OS')[0].Refused -gt 0) }
+            ($refusedByForm -or $refusedByGuard) | Should -BeTrue
+        }
+        It 'accepts set cli pager off as the paging command of your own file, and nothing else that starts with set' {
+            $definition = New-FullExample
+            $definition['Session']['PagingCommand'] = 'set cli pager off'
+            $config = New-ConfigFolder -Definition $definition
+            $report = @(Get-PlatformReport -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path -Name 'Example.OS')[0]
+            $report.Problems | Should -BeNullOrEmpty
+            $report.Refused | Should -Be 0
+            # the exception is for the paging command of that platform only: the same words as a job command are refused
+            (Test-ReadOnlyCommand -Command 'set cli pager on' -Rules (New-GuardRule -Name 'Example.OS' -PagingCommand 'set cli pager off')).Allowed | Should -BeFalse
+        }
+        It 'refuses a slow pattern, a wildcard in a command, a reused name and a name that differs only by case' {
+            (Read-Changed -Change { param($d) $d['Errors'] = @('(a+)+$') }).Valid | Should -BeFalse
+            (Read-Changed -Change { param($d) $d['Secrets'] = @('(a+)+$') }).Valid | Should -BeFalse
+            (Read-Changed -Change { param($d) $d['ExtraReadOnlyCommands'] = @('display *') }).Valid | Should -BeFalse
+            $config = New-ConfigFolder
+            $twin = New-FullExample
+            $twin['Name'] = 'cisco.ios'
+            $null = Write-PlatformFile -Folder (Join-Path $config.Path 'platforms.local') -FileName 'cisco.ios.json' -Definition $twin
+            $record = @(Get-PSCatToolsPlatform -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path | Where-Object { ([string]$_.Source -eq 'Local') -and ([string]$_.FileName -ceq 'cisco.ios.json') })[0]
+            $record.Valid | Should -BeFalse
+            ($record.Problems -join ' ') | Should -Match 'belongs to a platform that comes with the tool'
+            # the platform that comes with the tool is untouched, and its devices run
+            $plan = Get-Plan -Config $config
+            @($plan.Work | ForEach-Object { $_.Device.Name }) | Should -Be @('SW-1')
+            $script:PlatformTable['Cisco.IOS'].Source | Should -Be 'Shipped'
+            $script:PlatformUnusable.ContainsKey('cisco.ios') | Should -BeFalse
+        }
+        It 'cannot switch the configuration-mode alarm off or make the built-in secret rules hide less' {
+            $definition = New-FullExample
+            $definition['Session']['ConfigModePromptPattern'] = 'never-matches-anything-\d{40}'
+            $definition['Session']['SampleConfigPrompts'] = @()
+            $definition['Secrets'] = @('^nothing-here$')
+            $config = New-ConfigFolder -Definition $definition
+            $record = @(Get-PSCatToolsPlatform -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path | Where-Object Name -eq 'Example.OS')[0]
+            if ($record.Valid) {
+                Approve-Example -Config $config
+                $plan = Get-Plan -Config $config
+                $trip = [regex]::new([string](@($plan.Work | Where-Object { $_.Device.Name -eq 'EX-1' })[0].Profile.ConfigPromptPattern))
+                $trip.IsMatch('fw01(config)#') | Should -BeTrue
+                $trip.IsMatch('fw01(config-if)#') | Should -BeTrue
+            }
+            (Hide-PSCatToolsConfigSecret -Text 'enable password 0 made-up-secret-2' -ExtraPattern @('^nothing-here$')) | Should -Not -Match 'made-up-secret-2'
+        }
+    }
+
+    Context 'the offline listing of the tool (-ListPlatforms, -PlatformFile)' {
+        It 'lists the four platforms that come with the tool with exit code 0, and needs no settings or list of devices' {
+            $empty = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory($empty)
+            $run = Invoke-Tool -Argument '-ConfigPath', $empty, '-ListPlatforms'
+            $run.Exit | Should -Be 0
+            foreach ($name in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS') { $run.Text | Should -Match ("== " + [regex]::Escape($name) + "  \[comes with the tool\]") }
+            $run.Text | Should -Match 'BROAD PERMISSION: AllowAnyShow'
+            $run.Text | Should -Match 'BROAD PERMISSION: SupportsEnable'
+            $run.Text | Should -Not -Match 'REFUSED'
+            @(Get-ChildItem -LiteralPath $empty -Recurse -Force).Count | Should -Be 0
+        }
+        It 'shows every command of your file and what the guard says, with exit code 2 when one is refused' {
+            $definition = New-FullExample
+            $definition['ExtraReadOnlyCommands'] = @('display health', 'delete flash:x')
+            $config = New-ConfigFolder -Definition $definition
+            $run = Invoke-Tool -Argument '-ConfigPath', $config.Path, '-ListPlatforms', '-PlatformName', 'Example.OS'
+            $run.Exit | Should -Be 2
+            $run.Text | Should -Match '== Example\.OS  \[your file, NOT APPROVED'
+            $run.Text | Should -Match 'Broad permissions: none\. Only the commands listed below can be sent\.'
+            $run.Text | Should -Match 'Extra\s+display health\s+allowed'
+            $run.Text | Should -Match 'Extra\s+delete flash:x\s+REFUSED \(BlockedVerb\)'
+            $run.Text | Should -Match 'RESULT : 1 command\(s\) refused'
+            $run.Text | Should -Not -Match 'Cisco\.IOS'
+            $hash = (Get-FileHash -LiteralPath $config.File -Algorithm SHA256).Hash
+            $run.Text | Should -Match ("SHA-256: " + $hash)
+        }
+        It 'checks one file wherever it is, approves nothing, and ends with 3 for a name that is not there' {
+            $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory($folder)
+            $file = Write-PlatformFile -Folder $folder -Definition (New-FullExample)
+            $run = Invoke-Tool -Argument '-ConfigPath', $folder, '-PlatformFile', $file
+            $run.Exit | Should -Be 0
+            $run.Text | Should -Match 'RESULT : the form of the file is right and the read-only guard accepts every command it lists\.'
+            @(Get-ChildItem -LiteralPath $folder -Recurse -File).Count | Should -Be 1
+            (Invoke-Tool -Argument '-ConfigPath', $folder, '-ListPlatforms', '-PlatformName', 'Not.There').Exit | Should -Be 3
+            (Invoke-Tool -Argument '-ConfigPath', $folder, '-ListPlatforms', '-ValidateOnly').Exit | Should -Be 3
+            (Invoke-Tool -Argument '-ConfigPath', $folder, '-PlatformName', 'Cisco.IOS', '-ValidateOnly').Exit | Should -Be 3
+        }
+        It 'refuses a file of your own that takes the name of a platform that comes with the tool' {
+            $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory($folder)
+            $definition = New-FullExample
+            $definition['Name'] = 'PaloAlto.PANOS'
+            $file = Write-PlatformFile -Folder $folder -FileName 'PaloAlto.PANOS.json' -Definition $definition
+            $report = @(Get-PlatformReport -ToolRoot $script:SourceRoot7 -File $file)[0]
+            $report.Passed | Should -BeFalse
+            ($report.Problems -join ' ') | Should -Match 'belongs to a platform that comes with the tool'
+        }
+    }
+
+    Context 'the approval in settings.json' {
+        BeforeAll { $script:SettingsText = [System.IO.File]::ReadAllText((Join-Path $script:SourceRoot7 'settings.json')) }
+        It 'adds ApprovedPlatforms to the sample settings and changes nothing else' {
+            $new = Get-ApprovalText -Text $script:SettingsText -Name 'Example.OS' -Sha256 ('ab' * 32) -ApprovedUtc '2026-12-26T12:00:00Z'
+            $new.StartsWith($script:SettingsText.TrimEnd().TrimEnd('}').TrimEnd()) | Should -BeTrue
+            $after = ConvertFrom-Json -InputObject $new -AsHashtable -DateKind String
+            $after['ApprovedPlatforms']['Example.OS']['Sha256'] | Should -BeExactly ('AB' * 32)
+            $after['ApprovedPlatforms']['Example.OS']['ApprovedUtc'] | Should -BeExactly '2026-12-26T12:00:00Z'
+            $before = ConvertFrom-Json -InputObject $script:SettingsText -AsHashtable -DateKind String
+            $after.Remove('ApprovedPlatforms')
+            (ConvertTo-Json -InputObject $after -Depth 20 -Compress) | Should -BeExactly (ConvertTo-Json -InputObject $before -Depth 20 -Compress)
+            # the tool reads the new file
+            $path = Join-Path $TestDrive ([guid]::NewGuid().ToString('N') + '.json')
+            [System.IO.File]::WriteAllText($path, $new)
+            (Get-Settings -Path $path -Strict $false).Settings['ApprovedPlatforms']['Example.OS']['Sha256'] | Should -BeExactly ('AB' * 32)
+        }
+        It 'replaces the entry of the same name, keeps the others, and keeps the line ends of the file' {
+            $first = Get-ApprovalText -Text $script:SettingsText.Replace("`r`n", "`n").Replace("`n", "`r`n") -Name 'One.OS' -Sha256 ('1' * 64) -ApprovedUtc '2026-12-01T00:00:00Z'
+            $second = Get-ApprovalText -Text $first -Name 'Two.OS' -Sha256 ('2' * 64) -ApprovedUtc '2026-12-02T00:00:00Z'
+            $third = Get-ApprovalText -Text $second -Name 'one.os' -Sha256 ('3' * 64) -ApprovedUtc '2026-12-03T00:00:00Z'
+            $doc = ConvertFrom-Json -InputObject $third -AsHashtable
+            @($doc['ApprovedPlatforms'].Keys | Sort-Object) | Should -Be @('one.os', 'Two.OS')
+            $doc['ApprovedPlatforms']['one.os']['Sha256'] | Should -BeExactly ('3' * 64)
+            $doc['ApprovedPlatforms']['Two.OS']['Sha256'] | Should -BeExactly ('2' * 64)
+            ($third -replace "`r`n", '').Contains("`n") | Should -BeFalse
+            [regex]::Matches($third, '"ApprovedPlatforms"').Count | Should -Be 1
+        }
+        It 'works on a file that holds only {} and on one with braces inside a text' {
+            (ConvertFrom-Json -InputObject (Get-ApprovalText -Text '{}' -Name 'A.B' -Sha256 ('c' * 64) -ApprovedUtc 'x') -AsHashtable)['ApprovedPlatforms']['A.B']['Sha256'] | Should -BeExactly ('C' * 64)
+            $odd = '{ "SecretVaultName": "a } \" { b", "ApprovedPlatforms": { "Old.OS": { "Sha256": "' + ('d' * 64) + '" } }, "Paths": { "BackupRoot": "x" } }'
+            $doc = ConvertFrom-Json -InputObject (Get-ApprovalText -Text $odd -Name 'New.OS' -Sha256 ('e' * 64) -ApprovedUtc 'x') -AsHashtable
+            $doc['SecretVaultName'] | Should -BeExactly 'a } " { b'
+            $doc['Paths']['BackupRoot'] | Should -BeExactly 'x'
+            @($doc['ApprovedPlatforms'].Keys | Sort-Object) | Should -Be @('New.OS', 'Old.OS')
+        }
+        It 'writes nothing and gives the lines to add by hand when the file cannot be edited safely' -ForEach @(
+            @{ Text = "{ // a comment`n  `"SchemaVersion`": 1 }"; Like = '*cannot be edited by this menu*Add this by hand*"ApprovedPlatforms": { "Example.OS": { "Sha256"*' }
+            @{ Text = '{ "ApprovedPlatforms": [ ] }'; Like = '*not a JSON object*' }
+            @{ Text = '[ 1, 2 ]'; Like = '*does not hold a JSON object*' }
+        ) {
+            { Get-ApprovalText -Text $Text -Name 'Example.OS' -Sha256 ('a' * 64) -ApprovedUtc 'x' } | Should -Throw -ExpectedMessage $Like
+        }
+        It 'refuses a name or a hash that is not one' {
+            { Get-ApprovalText -Text '{}' -Name 'bad name' -Sha256 ('a' * 64) -ApprovedUtc 'x' } | Should -Throw -ExpectedMessage '*is not a platform name*'
+            { Get-ApprovalText -Text '{}' -Name 'A.B' -Sha256 'abc' -ApprovedUtc 'x' } | Should -Throw -ExpectedMessage '*not a SHA-256 hash*'
+        }
+        It 'is checked by the tool: a wrong entry is refused with a pointer to the menu' -ForEach @(
+            @{ Entry = '"ApprovedPlatforms": { "Example.OS": { "Sha256": "abc" } }'; Like = '*ApprovedPlatforms.Example.OS.Sha256 must be the SHA-256 hash*' }
+            @{ Entry = '"ApprovedPlatforms": { "Example.OS": "yes" }'; Like = '*ApprovedPlatforms.Example.OS must be a JSON object*' }
+            @{ Entry = '"ApprovedPlatforms": { "bad name": { "Sha256": "x" } }'; Like = "*'bad name', which is not a platform name*" }
+            @{ Entry = '"ApprovedPlatforms": { "Example.OS": { "Sha256": "' + ('a' * 64) + '", "Trusted": true } }'; Like = "*unknown key 'Trusted'*" }
+            @{ Entry = '"ApprovedPlatforms": 5'; Like = '*ApprovedPlatforms must be a JSON object*' }
+        ) {
+            $path = Join-Path $TestDrive ([guid]::NewGuid().ToString('N') + '.json')
+            [System.IO.File]::WriteAllText($path, ('{ "SchemaVersion": 1, ' + $Entry + ' }'))
+            { Get-Settings -Path $path -Strict $false } | Should -Throw -ExpectedMessage $Like
+        }
+        It 'has the menu ask for the typed name, compare the hash that was shown, and write only then' {
+            $menu = [System.IO.File]::ReadAllText((Join-Path $script:SourceRoot7 'Manage-PSCatToolsDevices.ps1'))
+            $body = [regex]::Match($menu, '(?s)function Invoke-PlatformMenu \{.*?\r?\n\}\r?\n').Value
+            $typed = $body.IndexOf('if ($typed -cne [string]$row.Name) {', [System.StringComparison]::Ordinal)
+            $refusedExit = $body.IndexOf('if ($listing.Exit -ne 0) {', [System.StringComparison]::Ordinal)
+            $compare = $body.IndexOf('The file changed while it was shown', [System.StringComparison]::Ordinal)
+            $save = $body.IndexOf('Save-PlatformApproval -Name', [System.StringComparison]::Ordinal)
+            $refusedExit | Should -BeGreaterThan 0
+            $typed | Should -BeGreaterThan $refusedExit
+            $compare | Should -BeGreaterThan $typed
+            $save | Should -BeGreaterThan $compare
+            [regex]::Matches($menu, 'Save-PlatformApproval -Name').Count | Should -Be 1
+            $menu | Should -Match "\`$choice -eq 'W'\) \{\s+Invoke-PlatformMenu"
+            $menu | Should -Match '(?s)function Save-PlatformApproval \{.*?ShouldProcess\(\$settingsPath, \$summary\).*?\[System\.IO\.File\]::Copy\(\$settingsPath, \$backupPath, \$false\).*?Read-back check FAILED'
+        }
+    }
+
+    Context 'the zip export and the secret patterns' {
+        It 'puts your platform files into the zip plan, and nothing else from that folder' {
+            $config = New-ConfigFolder
+            [System.IO.File]::WriteAllText((Join-Path $config.Path 'platforms.local/notes.txt'), 'x')
+            $script:ConfigDir = $config.Path
+            $script:ZipSkipped = [System.Collections.Generic.List[string]]::new()
+            $plan = @(Get-ZipPlan -BackupRoot '')
+            @($plan | ForEach-Object { $_.Entry }) | Should -Contain 'Config/platforms.local/Example.OS.json'
+            @($plan | ForEach-Object { $_.Entry }) | Should -Contain 'Config/settings.json'
+            @($plan | Where-Object { $_.Entry -like '*notes.txt' }).Count | Should -Be 0
+            ($script:ZipSkipped -join '|') | Should -Match 'platforms\.local\\notes\.txt \(not a platform file\)'
+        }
+        It 'hides what a Secrets pattern of the platform file matches, after the built-in rules' {
+            Hide-PSCatToolsExtraSecret -Text 'api-token abc123 for collector' -Pattern @('^api-token\s+(?<val>\S+)') | Should -BeExactly 'api-token <hidden> for collector'
+            Hide-PSCatToolsExtraSecret -Text 'shared-phrase open sesame' -Pattern @('^shared-phrase') | Should -BeExactly 'shared-phrase <hidden>'
+            Hide-PSCatToolsExtraSecret -Text 'hostname fw01' -Pattern @('^api-token\s+(?<val>\S+)') | Should -BeExactly 'hostname fw01'
+            Hide-PSCatToolsExtraSecret -Text 'API-TOKEN abc123' -Pattern @('^api-token\s+(?<val>\S+)') | Should -BeExactly 'API-TOKEN <hidden>'
+            Hide-PSCatToolsExtraSecret -Text 'x' -Pattern @() | Should -BeExactly 'x'
+            Hide-PSCatToolsConfigSecret -Text '  api-token abc123' -ExtraPattern @('^api-token\s+(?<val>\S+)') | Should -BeExactly '  api-token <hidden>'
+            # without the pattern the built-in rules leave this made-up line alone, so the pattern is what hides it
+            Hide-PSCatToolsConfigSecret -Text 'shared-phrase open sesame' | Should -BeExactly 'shared-phrase open sesame'
+            Hide-PSCatToolsConfigSecret -Text 'shared-phrase open sesame' -ExtraPattern @('^shared-phrase') | Should -BeExactly 'shared-phrase <hidden>'
+        }
+        It 'hides the whole line when a pattern cannot be used or takes too long' {
+            Hide-PSCatToolsExtraSecret -Text 'api-token abc123' -Pattern @('(') | Should -Match '^<hidden: a Secrets pattern'
+            $slow = Hide-PSCatToolsExtraSecret -Text (('a' * 40) + '!') -Pattern @('^(a+)+$')
+            $slow | Should -Match '^<hidden: a Secrets pattern'
+            $slow | Should -Not -Match 'aaaa'
+        }
+        It 'uses the patterns of the platform in the diff of a report and in the saved-config search' {
+            $diff = "--- a/running-config (previous)`n+++ b/running-config (20261226-000000 UTC)`n hostname fw01`n-shared-phrase open sesame`n+shared-phrase new words`n+enable password 0 made-up-secret-3"
+            $plain = Hide-DiffSecret -DiffText $diff
+            $plain | Should -Match 'open sesame'
+            $plain | Should -Not -Match 'made-up-secret-3'
+            $masked = Hide-DiffSecret -DiffText $diff -ExtraPattern @('^shared-phrase')
+            $masked | Should -Not -Match 'open sesame|new words|made-up-secret-3'
+            $masked | Should -Match '(?m)^-shared-phrase <hidden>$'
+            $masked | Should -Match '(?m)^ hostname fw01$'
+            $definition = New-FullExample
+            $definition['Secrets'] = @('^shared-phrase')
+            $config = New-ConfigFolder -Definition $definition
+            (Get-PSCatToolsPlatformSecret -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path).Count | Should -Be 0     # not approved: not used
+            Approve-Example -Config $config
+            $map = Get-PSCatToolsPlatformSecret -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path
+            @($map['Example.OS']) | Should -Be @('^shared-phrase')
+            $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory((Join-Path $root 'EX-1/Current'))
+            [System.IO.File]::WriteAllText((Join-Path $root 'EX-1/Current/running-config.txt'), "hostname fw01`nshared-phrase open sesame`nend`n")
+            [System.IO.File]::WriteAllText((Join-Path $root 'EX-1/last-backup.json'), '{ "Device": "EX-1", "Folder": "EX-1", "CheckedUtc": "2026-12-01T03:00:00.0000000Z", "Status": "Unchanged", "Platform": "Example.OS" }')
+            @(Find-PSCatToolsConfigText -BackupRoot $root -Pattern 'shared-phrase')[0].Text | Should -BeExactly 'shared-phrase open sesame'
+            @(Find-PSCatToolsConfigText -BackupRoot $root -Pattern 'shared-phrase' -PlatformSecret $map)[0].Text | Should -BeExactly 'shared-phrase <hidden>'
+            Initialize-PlatformTable -ToolRoot $script:SourceRoot7 -ConfigPath $config.Path 6>$null
+            Get-PlatformSecretPattern -Vendor 'Example.OS' | Should -Be @('^shared-phrase')
+            @(Get-PlatformSecretPattern -Vendor 'Cisco.IOS').Count | Should -Be 0
+        }
+    }
+}

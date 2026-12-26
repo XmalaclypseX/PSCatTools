@@ -684,8 +684,11 @@ try {
     $commonModule = [System.IO.Path]::Combine($PSScriptRoot, 'PSCatTools.Common.psm1')
     if (-not [System.IO.File]::Exists($commonModule)) { throw "PSCatTools.Common.psm1 was not found next to this script ($PSScriptRoot). Unpack the whole PSCatTools zip into one folder." }
     Import-Module -Name $commonModule -Force -ErrorAction Stop
-    # The platforms a device can have: one file each, in the folder 'platforms' next to this script.
-    $script:PlatformRows = @(Get-PSCatToolsPlatformSummary -ToolRoot $PSScriptRoot | Where-Object { $_.Usable })
+    # The platforms a device can have: one file each, in the folder 'platforms' next to this script, and your own approved
+    # files in the folder 'platforms.local' beside settings.json.
+    $platformConfig = ''
+    if (-not [string]::IsNullOrWhiteSpace($ConfigPath)) { try { $platformConfig = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigPath)) } catch { $platformConfig = '' } }
+    $script:PlatformRows = @(Get-PSCatToolsPlatformSummary -ToolRoot $PSScriptRoot -ConfigPath $platformConfig | Where-Object { $_.Usable })
     if ($script:PlatformRows.Count -eq 0) { throw "No platform file could be read from the folder 'platforms' next to this script ($PSScriptRoot). Unpack the whole PSCatTools zip into one folder. This script changed nothing." }
     $platformGiven = ''   # -Platform in the spelling of its platform file
     if ($Platform.Length -gt 0) {

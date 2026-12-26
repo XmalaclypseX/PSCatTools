@@ -76,7 +76,20 @@
     only; an attacker who can edit the scripts can also edit SHA256SUMS.txt.
 .PARAMETER ValidateOnly
     Offline pre-flight: load config, resolve targets, run Test-ReadOnlyCommand on every command, emit the verdict table,
-    exit 0 (all allowed) or 2 (something blocked). No network, no secrets, no files written.
+    exit 0 (all allowed) or 2 (something blocked). No network, no secrets, no files written. A device whose platform is a
+    platform file of your own that is not approved, was changed or is not valid is listed as blocked (scope '(platform)').
+.PARAMETER ListPlatforms
+    Offline: lists every platform file, the ones that come with the tool (folder platforms next to the scripts) and your
+    own (folder platforms.local beside settings.json), each with its state, what is wrong with it, the broad permissions it
+    asks for and every command it can make the tool send, with the answer of the read-only guard to each. Exit 0 (every
+    listed file has the right form and the guard accepts all its commands), 2 (at least one does not) or 3 (the listing
+    could not be made). No network, no secrets, no files written; settings.json and inventory.json need not be in order.
+    With -PassThru the rows are returned as objects.
+.PARAMETER PlatformName
+    With -ListPlatforms: list only the platform of this name.
+.PARAMETER PlatformFile
+    Offline: checks one platform file wherever it is (for the author of a file, before it is copied to platforms.local).
+    Same output and exit codes as -ListPlatforms. It approves nothing.
 .NOTES
     Tested floor : PowerShell 7.6+ (LTS, .NET 10) and Posh-SSH 4.0+ (vanilla SSH.NET; use Get-SSHAlgorithm for legacy IOS KEX issues).
     -WhatIf / -Confirm / -Verbose: -WhatIf and -Confirm apply to LOCAL ARCHIVE PRUNING only. Backups, diffs, logs and reports
@@ -141,7 +154,15 @@ param(
     [switch]$RequireIntegrity,
 
     [ValidateNotNullOrEmpty()]
-    [string]$VaultPasswordFile
+    [string]$VaultPasswordFile,
+
+    [switch]$ListPlatforms,
+
+    [ValidatePattern('^[A-Za-z0-9](?:[A-Za-z0-9._\-]{0,62}[A-Za-z0-9_\-])?\z')]
+    [string]$PlatformName,
+
+    [ValidateNotNullOrEmpty()]
+    [string]$PlatformFile
 )
 
 Set-StrictMode -Version Latest
@@ -158,6 +179,7 @@ $script:KnownActivityTypes = @('Device.Backup.RunningConfig', 'Device.CLI.ReadOn
 $script:KnownReportItems  = @('Version', 'Inventory', 'Arp', 'Mac', 'Interfaces', 'Neighbors')
 $script:SuccessStatuses   = @('Succeeded', 'Changed', 'Unchanged', 'FirstBackup')
 $script:PlatformTable     = @{}        # platform name -> the record of its file (Initialize-PlatformTable)
+$script:PlatformUnusable  = @{}        # platform name -> why a file of your own cannot be used (not approved, changed, not valid)
 $script:ParentLog         = [System.Collections.Generic.List[object]]::new()
 $script:LogFlushIndex     = 0
 $script:LogTextPath       = $null
@@ -517,6 +539,9 @@ function Get-DefaultSettings {
             }
         }
         Profiles        = @{}
+        # Your own platform files that were approved in the menu: platform name -> { Sha256, ApprovedUtc }. Written by the
+        # menu (option W); a file whose hash differs from the one recorded here is not used.
+        ApprovedPlatforms = @{}
     }
 }
 
@@ -626,7 +651,7 @@ function Get-Settings {
 
     $defaultsForKeyCheck = Get-DefaultSettings
     foreach ($topKey in @($loaded.Keys)) {
-        if ([string]$topKey -ieq 'Profiles') { continue }
+        if (([string]$topKey -ieq 'Profiles') -or ([string]$topKey -ieq 'ApprovedPlatforms')) { continue }
         $defaultKey = @($defaultsForKeyCheck.Keys | Where-Object { [string]$_ -ieq [string]$topKey }) | Select-Object -First 1
         if ($null -eq $defaultKey) { $errors.Add("settings.json has an unknown top-level key '$topKey' (known: $((@($defaultsForKeyCheck.Keys) | Sort-Object) -join ', ')).") }
         else { Test-UnknownConfigKey -Loaded $loaded[$topKey] -Default $defaultsForKeyCheck[$defaultKey] -Where "settings $topKey" -Errors $errors }
@@ -635,12 +660,22 @@ function Get-Settings {
     foreach ($topKey in @($loaded.Keys)) { if ([string]$topKey -ieq 'Profiles') { $loadedProfiles = $loaded[$topKey] } }
     if ($loadedProfiles -is [System.Collections.IDictionary]) {
         foreach ($profileKey in @($loadedProfiles.Keys)) {
-            if (@(Get-PlatformName) -cnotcontains [string]$profileKey) { $errors.Add("settings Profiles has an unknown vendor key '$profileKey' (known: $(@(Get-PlatformName) -join ', '); the name is case-sensitive).") }
+            if (@(Get-PlatformName -IncludeUnusable) -cnotcontains [string]$profileKey) { $errors.Add("settings Profiles has an unknown vendor key '$profileKey' (known: $(@(Get-PlatformName) -join ', '); the name is case-sensitive).") }
         }
     }
 
-    foreach ($section in @('Paths', 'Retention', 'Throttle', 'Ssh', 'Security', 'Diff', 'Report', 'Alerting', 'Profiles')) {
+    foreach ($section in @('Paths', 'Retention', 'Throttle', 'Ssh', 'Security', 'Diff', 'Report', 'Alerting', 'Profiles', 'ApprovedPlatforms')) {
         if ($settings[$section] -isnot [System.Collections.IDictionary]) { $errors.Add("settings $section must be a JSON object.") }
+    }
+    # ApprovedPlatforms: platform name -> { Sha256, ApprovedUtc }. Only the hash decides anything; a wrong entry approves nothing.
+    if ($settings['ApprovedPlatforms'] -is [System.Collections.IDictionary]) {
+        foreach ($approvedName in @($settings['ApprovedPlatforms'].Keys)) {
+            $approvedEntry = $settings['ApprovedPlatforms'][$approvedName]
+            if (-not (Test-SafeName -Name ([string]$approvedName))) { $errors.Add("settings ApprovedPlatforms has the entry '$approvedName', which is not a platform name (letters, digits, dot, underscore and hyphen)."); continue }
+            if ($approvedEntry -isnot [System.Collections.IDictionary]) { $errors.Add("settings ApprovedPlatforms.$approvedName must be a JSON object with the key Sha256. Approve the platform in the menu (option W) instead of writing the entry by hand."); continue }
+            Test-AllowedKey -Table $approvedEntry -Allowed @('Sha256', 'ApprovedUtc') -Where "settings ApprovedPlatforms.$approvedName" -Errors $errors
+            if ([string](Get-ConfigValue -Table $approvedEntry -Name 'Sha256' -Default '') -notmatch '^[0-9A-Fa-f]{64}\z') { $errors.Add("settings ApprovedPlatforms.$approvedName.Sha256 must be the SHA-256 hash of the platform file (64 hexadecimal characters). Approve the platform in the menu (option W).") }
+        }
     }
     if ($settings['Alerting'] -is [System.Collections.IDictionary]) {
         foreach ($section in @('Smtp', 'Webhook')) {
@@ -779,7 +814,8 @@ function Get-Inventory {
         if ($name -ieq 'Reports') { $errors.Add("Device '$name': this name is taken by the folder for the HTML reports under OutputRoot. Give the device another name.") }
         if ([string]::IsNullOrWhiteSpace($address)) { $errors.Add("Device '$name': Address is required.") }
         elseif ((-not (Test-HasPlaceholder -Value $address)) -and ($address -notmatch '^[A-Za-z0-9][A-Za-z0-9._:\[\]%-]*\z')) { $errors.Add("Device '$name': Address '$address' is not a plausible hostname or IP address.") }
-        $vendorSpelling = @(Get-PlatformName | Where-Object { $_ -ieq $vendor })
+        # A platform whose file cannot be used (not approved, changed, not valid) is a known name: its devices fail by themselves.
+        $vendorSpelling = @(Get-PlatformName -IncludeUnusable | Where-Object { $_ -ieq $vendor })
         if ($vendorSpelling.Count -eq 0) { $errors.Add("Device '$name': VendorProfile '$vendor' must be one of: $(@(Get-PlatformName) -join ', ').") }
         else { $vendor = [string]$vendorSpelling[0] }   # the platform checks further on compare case-sensitively
         if (-not [int]::TryParse($portText, [ref]$port) -or $port -lt 1 -or $port -gt 65535) { $errors.Add("Device '$name': Port '$portText' is invalid.") }
@@ -861,7 +897,7 @@ function Get-Activities {
         $byVendorRaw = Get-ConfigValue -Table $entry -Name 'CommandsByVendor' -Default @{}
         if ($byVendorRaw -is [System.Collections.IDictionary]) {
             foreach ($vendorKey in @($byVendorRaw.Keys)) {
-                if ([string]$vendorKey -notin @(Get-PlatformName)) { $errors.Add("Activity '$name': CommandsByVendor key '$vendorKey' is not a known VendorProfile."); continue }
+                if ([string]$vendorKey -notin @(Get-PlatformName -IncludeUnusable)) { $errors.Add("Activity '$name': CommandsByVendor key '$vendorKey' is not a known VendorProfile."); continue }
                 $byVendor[[string]$vendorKey] = @(@($byVendorRaw[$vendorKey]) | ForEach-Object { [string]$_ })
                 if (@($byVendor[[string]$vendorKey]).Count -eq 0) { $errors.Add("Activity '$name': CommandsByVendor '$vendorKey' lists no command. A device of that platform would report success without having been asked anything. List at least one command, or remove the key.") }
             }
@@ -918,16 +954,51 @@ function Get-Activities {
 
 #region 05 Vendor profile engine (data-driven, overridable from settings.json / per-device ProfileOverrides)
 
+function ConvertTo-PlatformGuardRule {
+    # What the read-only guard is given for a platform: the checked values of its platform file (a record of the loader).
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory = $true)]$Record)
+    $definition = $Record.Definition
+    $listed = [string[]]@(Get-PSCatToolsPlatformCommand -Definition $definition | ForEach-Object { [string]$_.Command })
+    return (New-GuardRule -Name ([string]$Record.Name) -PagingCommand ([string]$definition['Session']['PagingCommand']) -SupportsEnable ([bool]$definition['Session']['SupportsEnable']) -AllowAnyShow ([bool]$definition['AllowAnyShow']) -ListedCommands $listed -ExactCommands ([string[]]@($definition['ExtraReadOnlyCommands'])))
+}
+
+function Get-PlatformCommandVerdict {
+    # Every command a platform file lists, each with the answer of the read-only guard under the rules of that file. A file
+    # can list what it likes: the guard decides, here and again before every line that is sent.
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param([Parameter(Mandatory = $true)]$Record)
+    $rows = [System.Collections.Generic.List[object]]::new()
+    if ($null -eq $Record.Definition) { return $rows.ToArray() }
+    $rules = ConvertTo-PlatformGuardRule -Record $Record
+    foreach ($row in @(Get-PSCatToolsPlatformCommand -Definition $Record.Definition)) {
+        $verdict = Test-ReadOnlyCommand -Command ([string]$row.Command) -Rules $rules -AllowEnable $false
+        # the extra commands and the commands of a set run in a job, which takes a show command or an exact extra of the file
+        if ($verdict.Allowed -and (([string]$row.Role -ceq 'Extra') -or ([string]$row.Role).StartsWith('Set:', [System.StringComparison]::Ordinal)) -and ([string]$verdict.Rule -cne 'Allow:Platform') -and (-not [regex]::IsMatch([string]$row.Command, '^show\s', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))) {
+            $verdict = New-PolicyVerdict -Allowed $false -Rule 'CliShowOnly' -Reason 'A job accepts literal show commands and the exact extra commands of the platform file only.' -Command ([string]$row.Command)
+        }
+        $rows.Add([pscustomobject]@{ Role = [string]$row.Role; Command = [string]$row.Command; Optional = [bool]$row.Optional; Allowed = [bool]$verdict.Allowed; Rule = [string]$verdict.Rule; Reason = [string]$verdict.Reason })
+    }
+    return $rows.ToArray()
+}
+
 function Initialize-PlatformTable {
     # Parent only. Reads the platform files (PSCatTools.Common.psm1 checks their form) into $script:PlatformTable: platform
     # name -> the record of its file. The files that come with the tool are in <ToolRoot>\platforms. A file there that
     # cannot be used means the tool folder is damaged, so that is fatal.
+    # Your own files are in <ConfigPath>\platforms.local. One of them is used only when it was approved in the menu and has
+    # not changed since (the hash is in settings.json), its form is right and the read-only guard accepts every command it
+    # lists. A file of your own that cannot be used never stops the run: it goes into $script:PlatformUnusable, and the
+    # devices of that platform fail by themselves (PlatformNotApproved or PlatformInvalid) while all others run.
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$ToolRoot)
+    param([Parameter(Mandatory = $true)][string]$ToolRoot, [AllowEmptyString()][string]$ConfigPath = '')
     $table = @{}
+    $unusable = @{}
     $broken = [System.Collections.Generic.List[string]]::new()
-    foreach ($record in @(Get-PSCatToolsPlatform -ToolRoot $ToolRoot)) {
-        if ([string]$record.Source -ne 'Shipped') { continue }
+    $records = @(Get-PSCatToolsPlatform -ToolRoot $ToolRoot -ConfigPath $ConfigPath)
+    foreach ($record in @($records | Where-Object { [string]$_.Source -eq 'Shipped' })) {
         if ($record.Stray) {
             # a file someone put into the tool's own folder: it is left out with a warning, and nothing else is disturbed
             $strayText = "The file platforms\$([string]$record.FileName) is not used: $(@($record.Problems)[0])"
@@ -936,11 +1007,167 @@ function Initialize-PlatformTable {
             continue
         }
         if (-not $record.Valid) { $broken.Add("platforms\$([string]$record.FileName): $(@($record.Problems) -join ' ')"); continue }
+        $refused = @(Get-PlatformCommandVerdict -Record $record | Where-Object { -not $_.Allowed })
+        if ($refused.Count -gt 0) { $broken.Add("platforms\$([string]$record.FileName): the read-only guard refuses a command it lists: $(@($refused | ForEach-Object { "'$($_.Command)' ($($_.Rule))" }) -join ', ')"); continue }
         $table[[string]$record.Name] = $record
     }
     if ($broken.Count -gt 0) { throw ("A platform file that comes with the tool cannot be used. Unpack the whole PSCatTools zip into one folder again.`n - " + ($broken -join "`n - ")) }
     if ($table.Count -eq 0) { throw "No platform file was found in '$([System.IO.Path]::Combine($ToolRoot, 'platforms'))'. Unpack the whole PSCatTools zip into one folder: the platforms folder belongs next to the scripts." }
+    foreach ($record in @($records | Where-Object { [string]$_.Source -eq 'Local' })) {
+        $name = [string]$record.Name
+        $where = "platforms.local\$([string]$record.FileName)"
+        $category = ''
+        $text = ''
+        if ([string]$record.State -ceq 'Approved') {
+            $refused = @(Get-PlatformCommandVerdict -Record $record | Where-Object { -not $_.Allowed })
+            if ($refused.Count -eq 0) { $table[$name] = $record; continue }
+            $category = 'PlatformInvalid'
+            $text = "The platform file $where is not used: the read-only guard refuses a command it lists: $(@($refused | ForEach-Object { "'$($_.Command)' ($($_.Rule))" }) -join ', '). Take that command out of the file, then approve the file again in the menu (Manage-PSCatToolsDevices.ps1, option W)."
+        }
+        elseif ([string]$record.State -ceq 'NotApproved') {
+            $category = 'PlatformNotApproved'
+            $text = "The platform file $where has not been approved, so it is not used. Look at what it can send and approve it in the menu (Manage-PSCatToolsDevices.ps1, option W)."
+        }
+        elseif ([string]$record.State -ceq 'Changed') {
+            $category = 'PlatformNotApproved'
+            $text = "The platform file $where was changed after it was approved, so its approval has ended and it is not used. Look at it and approve it again in the menu (Manage-PSCatToolsDevices.ps1, option W)."
+        }
+        else {
+            $category = 'PlatformInvalid'
+            $text = "The platform file $where cannot be used: $(@($record.Problems) -join ' ')"
+        }
+        Write-ParentLog -Level 'WARN' -EventName $category -Message $text -Data @{ platform = $name; file = [string]$record.FileName; state = [string]$record.State }
+        Write-Host "WARNING: $text"
+        # A name that a usable platform has stays with that platform: the file that cannot be used is only reported.
+        $taken = @($table.Keys | Where-Object { [string]$_ -ieq $name })
+        if ((Test-SafeName -Name $name) -and ($taken.Count -eq 0) -and (-not $unusable.ContainsKey($name))) {
+            $unusable[$name] = [pscustomobject]@{ Name = $name; FileName = [string]$record.FileName; State = [string]$record.State; Category = $category; Message = $text }
+        }
+    }
     $script:PlatformTable = $table
+    $script:PlatformUnusable = $unusable
+}
+
+function Get-PlatformReport {
+    # One object per platform file: its state, what is wrong with it, the broad permissions it asks for, and every command
+    # it can make the tool send with the answer of the read-only guard. Read-only; nothing is contacted.
+    # -File checks one file wherever it is (for the author of a platform file); -Name lists the one platform of that name.
+    [CmdletBinding()]
+    [OutputType([object[]])]
+    param(
+        [Parameter(Mandatory = $true)][string]$ToolRoot,
+        [AllowEmptyString()][string]$ConfigPath = '',
+        [AllowEmptyString()][string]$File = '',
+        [AllowEmptyString()][string]$Name = ''
+    )
+    $records = @(Get-PSCatToolsPlatform -ToolRoot $ToolRoot -ConfigPath $ConfigPath)
+    if ($File.Length -gt 0) {
+        if (-not [System.IO.File]::Exists($File)) { throw "The platform file was not found: $File" }
+        $shippedNames = @($records | Where-Object { ([string]$_.Source -eq 'Shipped') -and (-not $_.Stray) } | ForEach-Object { [string]$_.Name })
+        $one = Read-PSCatToolsPlatformFile -Path $File -Source 'Local'
+        $one | Add-Member -NotePropertyName 'Stray' -NotePropertyValue $false -Force
+        if ($one.Valid) { $one.State = 'NotApproved' }
+        if (@($shippedNames | Where-Object { $_ -ieq [string]$one.Name }).Count -gt 0) {
+            $one.Valid = $false; $one.Definition = $null; $one.State = 'Invalid'
+            $one.Problems = [string[]](@($one.Problems) + @("the name '$([string]$one.Name)' belongs to a platform that comes with the tool. A file of your own cannot replace it: give your platform a name of its own."))
+        }
+        $records = @($one)
+    }
+    elseif ($Name.Length -gt 0) { $records = @($records | Where-Object { [string]$_.Name -ieq $Name }) }
+    $report = [System.Collections.Generic.List[object]]::new()
+    foreach ($record in $records) {
+        $commands = @(Get-PlatformCommandVerdict -Record $record)
+        $refused = @($commands | Where-Object { -not $_.Allowed })
+        $broad = [System.Collections.Generic.List[string]]::new()
+        $display = ''
+        $hint = ''
+        if ($null -ne $record.Definition) {
+            $display = [string]$record.Definition['DisplayName']
+            $hint = [string]$record.Definition['Hint']
+            if ([bool]$record.Definition['AllowAnyShow']) { $broad.Add('AllowAnyShow: a job may send ANY command that starts with show to a device of this platform, not only the commands listed below.') }
+            if ([bool]$record.Definition['Session']['SupportsEnable']) { $broad.Add('SupportsEnable: the tool may send the command enable, and the enable password from the vault, to a device of this platform.') }
+        }
+        $report.Add([pscustomobject]@{
+                Name        = [string]$record.Name
+                DisplayName = $display
+                Hint        = $hint
+                FileName    = [string]$record.FileName
+                Path        = [string]$record.Path
+                Source      = [string]$record.Source
+                State       = [string]$record.State
+                Sha256      = [string]$record.Sha256
+                Problems    = [string[]]@($record.Problems)
+                Notes       = [string[]]@($record.Notes)
+                Broad       = [string[]]$broad.ToArray()
+                Commands    = $commands
+                Refused     = $refused.Count
+                # the form of the file is right and the guard accepts every command: nothing but an approval is missing
+                Passed      = ([bool]$record.Valid -and ($refused.Count -eq 0) -and (-not [bool]$record.Stray))
+            })
+    }
+    return $report.ToArray()
+}
+
+function Format-PlatformReport {
+    # The lines -ListPlatforms and -PlatformFile print: for each file its state, problems, broad permissions and commands.
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Report)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('Platform files (offline: no device is contacted, no secret is read, nothing is written)')
+    foreach ($entry in $Report) {
+        $stateText = switch ([string]$entry.State) {
+            'Shipped'     { 'comes with the tool' }
+            'Approved'    { 'your file, approved' }
+            'NotApproved' { 'your file, NOT APPROVED: it is not used until you approve it' }
+            'Changed'     { 'your file, CHANGED after its approval: it is not used until you approve it again' }
+            default       { 'CANNOT BE USED' }
+        }
+        $lines.Add('')
+        $lines.Add(('== {0}  [{1}]' -f $entry.Name, $stateText))
+        if (([string]$entry.DisplayName).Length -gt 0) {
+            if (([string]$entry.Hint).Length -gt 0 -and ([string]$entry.Hint -cne [string]$entry.DisplayName)) { $lines.Add(('   {0} ({1})' -f $entry.DisplayName, $entry.Hint)) } else { $lines.Add(('   {0}' -f $entry.DisplayName)) }
+        }
+        $lines.Add(('   File   : {0}' -f $entry.Path))
+        $lines.Add(('   SHA-256: {0}' -f $entry.Sha256))
+        foreach ($problem in @($entry.Problems)) { $lines.Add(('   PROBLEM: {0}' -f $problem)) }
+        foreach ($note in @($entry.Notes)) { $lines.Add(('   Note   : {0}' -f $note)) }
+        if (@($entry.Broad).Count -eq 0) { if (@($entry.Commands).Count -gt 0) { $lines.Add('   Broad permissions: none. Only the commands listed below can be sent.') } }
+        else { foreach ($broad in @($entry.Broad)) { $lines.Add(('   BROAD PERMISSION: {0}' -f $broad)) } }
+        if (@($entry.Commands).Count -gt 0) {
+            $lines.Add('   Commands this file can make the tool send (the read-only guard checks each one, here and again before it is sent):')
+            $width = [Math]::Min(22, (@($entry.Commands | ForEach-Object { ([string]$_.Role).Length }) | Measure-Object -Maximum).Maximum)
+            $commandWidth = [Math]::Min(44, (@($entry.Commands | ForEach-Object { ([string]$_.Command).Length }) | Measure-Object -Maximum).Maximum)
+            foreach ($command in @($entry.Commands)) {
+                $answer = if ($command.Allowed) { 'allowed' } else { 'REFUSED ({0}): {1}' -f $command.Rule, $command.Reason }
+                $lines.Add(('     {0}  {1}  {2}' -f ([string]$command.Role).PadRight($width), ([string]$command.Command).PadRight($commandWidth), $answer))
+            }
+        }
+        if ([int]$entry.Refused -gt 0) { $lines.Add(('   RESULT : {0} command(s) refused by the read-only guard. The file cannot be used until they are taken out.' -f $entry.Refused)) }
+        elseif (-not $entry.Passed) { $lines.Add('   RESULT : the file cannot be used as it is.') }
+        else { $lines.Add('   RESULT : the form of the file is right and the read-only guard accepts every command it lists.') }
+    }
+    return [string[]]$lines.ToArray()
+}
+
+function Get-PlatformUnusable {
+    # Why the platform of a device cannot be used (a file of your own that is not approved, was changed or is not valid), or
+    # $null for a platform that can be used.
+    [CmdletBinding()]
+    param([AllowEmptyString()][string]$Vendor)
+    foreach ($name in @($script:PlatformUnusable.Keys)) { if ([string]$name -ceq $Vendor) { return $script:PlatformUnusable[$name] } }
+    return $null
+}
+
+function Get-PlatformSecretPattern {
+    # The Secrets patterns of the platform file of a device: they hide more in the lines of a report or an e-mail.
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param([AllowEmptyString()][string]$Vendor)
+    foreach ($name in @($script:PlatformTable.Keys)) {
+        if (([string]$name -ceq $Vendor) -and ($null -ne $script:PlatformTable[$name].Definition)) { return [string[]]@($script:PlatformTable[$name].Definition['Secrets']) }
+    }
+    return [string[]]@()
 }
 
 function ConvertTo-BaseProfile {
@@ -979,11 +1206,14 @@ function Get-BuiltInProfiles {
 }
 
 function Get-PlatformName {
-    # The names a VendorProfile can have: one per platform file, in alphabetical order.
+    # The names of the platforms that can be used: one per platform file, in alphabetical order. With -IncludeUnusable also
+    # the names of your own files that cannot be used at the moment (a device may name one; it then fails by itself).
     [CmdletBinding()]
     [OutputType([string[]])]
-    param()
-    return [string[]]@($script:PlatformTable.Keys | ForEach-Object { [string]$_ } | Sort-Object)
+    param([switch]$IncludeUnusable)
+    $names = @($script:PlatformTable.Keys | ForEach-Object { [string]$_ })
+    if ($IncludeUnusable) { $names += @($script:PlatformUnusable.Keys | ForEach-Object { [string]$_ }) }
+    return [string[]]@($names | Sort-Object -Unique)
 }
 
 function Get-PlatformRejectedHint {
@@ -1149,9 +1379,7 @@ function Get-PlatformGuardRule {
     $record = $null
     foreach ($name in @($script:PlatformTable.Keys)) { if ([string]$name -ceq $Vendor) { $record = $script:PlatformTable[$name] } }
     if (($null -eq $record) -or ($null -eq $record.Definition)) { return (New-GuardRule -Name $Vendor) }
-    $definition = $record.Definition
-    $listed = [string[]]@(Get-PSCatToolsPlatformCommand -Definition $definition | ForEach-Object { [string]$_.Command })
-    return (New-GuardRule -Name ([string]$record.Name) -PagingCommand ([string]$definition['Session']['PagingCommand']) -SupportsEnable ([bool]$definition['Session']['SupportsEnable']) -AllowAnyShow ([bool]$definition['AllowAnyShow']) -ListedCommands $listed -ExactCommands ([string[]]@($definition['ExtraReadOnlyCommands'])))
+    return (ConvertTo-PlatformGuardRule -Record $record)
 }
 
 #endregion 05 Vendor profile engine
@@ -2759,7 +2987,11 @@ function Hide-DiffSecret {
     # keyword list cannot know every vendor syntax, so treat the stored .diff and backup files as sensitive.
     [CmdletBinding()]
     [OutputType([string])]
-    param([AllowNull()][AllowEmptyString()][string]$DiffText)
+    param(
+        [AllowNull()][AllowEmptyString()][string]$DiffText,
+        # Secrets patterns of the platform file of the device; they are applied after the built-in rules and only hide more
+        [AllowNull()][AllowEmptyCollection()][string[]]$ExtraPattern = @()
+    )
     if ([string]::IsNullOrEmpty($DiffText)) { return '' }
     $keyword = 'phash|authpwd|privpwd|bind-password|private-key|password|passwd|secret|community|key-string|pre-shared-key|psk|ppk|authentication-key|encryption-key|auth-key|priv-key|privacy|priv|auth|localizedkey|localizedv2key|md5|message-digest-key|authentication\s+text|nhrp\s+authentication|passphrase|credential|token|key'
     $out = [regex]::Replace($DiffText, '(?im)^([+\- ].*?\b)(' + $keyword + ')\b.*$', '$1$2 <redacted>')
@@ -2779,7 +3011,7 @@ function Hide-DiffSecret {
             # '+++ b/running-config (<time> UTC)', the labels Save-ConfigBackup gives them. A removed or added line that only
             # starts like a header ('-- a/ ...' in the configuration) is an ordinary line and is masked like every other one.
             if (($line.Length -lt 2) -or ('+- '.IndexOf($line[0]) -lt 0) -or ($line -cmatch '^(?:--- a|\+\+\+ b)/(?:previous|current|(?:running|startup)-config \((?:previous|\d{8}-\d{6} UTC)\))\z')) { continue }
-            $lines[$i] = $line.Substring(0, 1) + (Hide-PSCatToolsConfigSecret -Text $line.Substring(1))
+            $lines[$i] = $line.Substring(0, 1) + (Hide-PSCatToolsConfigSecret -Text $line.Substring(1) -ExtraPattern $ExtraPattern)
         }
         $out = $lines -join "`n"
     }
@@ -2994,6 +3226,8 @@ function Get-ErrorHint {
         'Interrupted'        { return 'An earlier run was stopped before this item finished (window closed, PC restarted or process ended). Run the backup again, or use -RetryFailed.' }
         'LoginSkipped'       { return 'No login was sent to this switch because the saved login had already been refused by other switches in the same run (lockout guard, settings Security.AuthFailureLimit). Fix the saved login in the vault, then run again or use -RetryFailed.' }
         'PolicyBlock'        { return 'The command was refused locally by the read-only policy and was never sent to the device.' }
+        'PlatformNotApproved' { return 'The platform of this device is a platform file of your own that is not approved, or that was changed after its approval. The device was not contacted. Open the menu (Manage-PSCatToolsDevices.ps1), choose W, look at what the file can send and approve it. All other devices ran as usual.' }
+        'PlatformInvalid'    { return 'The platform of this device is a platform file of your own that cannot be used as it is. The device was not contacted. The menu (option W) and Test-PSCatToolsPlatform.ps1 say what is wrong with the file. All other devices ran as usual.' }
         'Pattern'            { return 'A pattern from the settings (DiffIgnorePatterns) could not finish within 2 seconds on a line of the configuration. Make the pattern simpler: avoid a repeated group inside another repetition, such as (a+)+.' }
         'NoCommand'          { return 'This job lists no command for the platform of this device. Add commands for that platform in activities.json (Commands or CommandsByVendor; for a report job, choose Items that the platform has), or take the device out of the targets of the job.' }
         default              { return 'See the JSONL log for the full exception.' }
@@ -3745,6 +3979,17 @@ function Resolve-RunPlan {
             $targeted.Add($candidate)
         }
         if ($targeted.Count -eq 0) { continue }
+        # A platform file of your own that is not approved, was changed or is not valid: this device fails here, before
+        # anything about it is resolved and before any connection. Every other device goes on.
+        $platformProblem = Get-PlatformUnusable -Vendor ([string]$device.VendorProfile)
+        if ($null -ne $platformProblem) {
+            $allRows.Add([pscustomobject]@{ Device = $device.Name; Vendor = $device.VendorProfile; Scope = '(platform)'; Role = 'Platform'; Command = ''; Allowed = $false; Rule = [string]$platformProblem.Category; Reason = [string]$platformProblem.Message })
+            foreach ($entry in $targeted) {
+                Write-ParentLog -Level 'ERROR' -EventName ([string]$platformProblem.Category) -Message "Not contacted: $([string]$platformProblem.Message)" -DeviceName $device.Name -ActivityName $entry.Name -Data @{ platform = [string]$device.VendorProfile }
+                $blockedResults.Add((New-ActivityResult -Device $device -Activity $entry -Status 'Failed' -Message ([string]$platformProblem.Message) -ErrorCategory ([string]$platformProblem.Category)))
+            }
+            continue
+        }
         $deviceProfile = Resolve-DeviceProfile -Device $device -Settings $Settings
         $rows = @(Get-PreflightRow -Device $device -Profile $deviceProfile -Activity $targeted.ToArray())
         foreach ($row in $rows) { $allRows.Add($row) }
@@ -4192,7 +4437,7 @@ document.getElementById('col').addEventListener('click',function(){document.quer
             [void]$detail.Append('</ul></details>')
         }
         if (-not [string]::IsNullOrEmpty($entry.DiffText)) {
-            $diffForReport = if ($redact) { Hide-DiffSecret -DiffText $entry.DiffText } else { $entry.DiffText }
+            $diffForReport = if ($redact) { Hide-DiffSecret -DiffText $entry.DiffText -ExtraPattern (Get-PlatformSecretPattern -Vendor ([string]$entry.Vendor)) } else { $entry.DiffText }
             [void]$detail.Append('<details><summary>Unified diff (+').Append($entry.Added).Append(' / -').Append($entry.Removed).Append(')</summary><pre class="diff">').Append((ConvertTo-DiffHtml -DiffText $diffForReport -MaxLines $maxDiffLines)).Append('</pre></details>')
         }
         if (($entry.Type -eq 'Device.Backup.RunningConfig') -and ($entry.Status -in @('Changed', 'FirstBackup')) -and $fleetByDevice.ContainsKey([string]$entry.Device)) {
@@ -4311,7 +4556,7 @@ function New-AlertText {
                 [void]$sb.Append("  Last change, as the switch states it: $([string]$changeHeader.ChangedAt)$(if (-not [string]::IsNullOrEmpty([string]$changeHeader.ChangedBy)) { " by $([string]$changeHeader.ChangedBy)" })`n")
             }
             [void]$sb.Append("  Diff summary: +$($entry.Added) / -$($entry.Removed) lines`n")
-            $diffText = if ($redact) { Hide-DiffSecret -DiffText $entry.DiffText } else { $entry.DiffText }
+            $diffText = if ($redact) { Hide-DiffSecret -DiffText $entry.DiffText -ExtraPattern (Get-PlatformSecretPattern -Vendor ([string]$entry.Vendor)) } else { $entry.DiffText }
             $lines = @($diffText.TrimEnd("`n").Split("`n") | Select-Object -First 40)
             foreach ($line in $lines) { [void]$sb.Append("    $line`n") }
         }
@@ -4494,11 +4739,13 @@ function Get-MaskedPassThruResult {
     foreach ($entry in $Result) {
         if ((-not $Redact) -or ($null -eq $entry.PSObject.Properties['DiffText'])) { $entry; continue }
         $copy = $entry | Select-Object -Property *
-        $copy.DiffText = Hide-DiffSecret -DiffText ([string]$entry.DiffText)
+        $extraSecret = [string[]]@()
+        if ($null -ne $entry.PSObject.Properties['Vendor']) { $extraSecret = Get-PlatformSecretPattern -Vendor ([string]$entry.Vendor) }
+        $copy.DiffText = Hide-DiffSecret -DiffText ([string]$entry.DiffText) -ExtraPattern $extraSecret
         if ($null -ne $entry.PSObject.Properties['Items']) {
             $copy.Items = @(@($entry.Items) | ForEach-Object {
                     $itemCopy = $_ | Select-Object -Property *
-                    if ($null -ne $itemCopy.PSObject.Properties['DiffText']) { $itemCopy.DiffText = Hide-DiffSecret -DiffText ([string]$_.DiffText) }
+                    if ($null -ne $itemCopy.PSObject.Properties['DiffText']) { $itemCopy.DiffText = Hide-DiffSecret -DiffText ([string]$_.DiffText) -ExtraPattern $extraSecret }
                     $itemCopy
                 })
         }
@@ -4863,6 +5110,45 @@ $script:RunningStatusArgs = $null     # what the heartbeat re-writes into status
 $script:AdHocRun = $false             # -Command: a one-off run that leaves status.json and the outstanding failures alone
 $script:LoadedSettings = $null        # set once settings.json has loaded (a fatal stop after that can still send an alert)
 
+if ($ListPlatforms -or $PSBoundParameters.ContainsKey('PlatformFile')) {
+    # A mode of its own, offline: it lists the platform files (or checks one file) with every command they can make the tool
+    # send and what the read-only guard says to each. No device is contacted, no secret is read, nothing is written (no log
+    # either), and settings.json and inventory.json do not have to be in order. Exit 0: every listed file has the right form
+    # and the guard accepts all its commands; 2: at least one does not; 3: the listing could not be made.
+    $platformExit = 3
+    $platformReport = @()
+    try {
+        if ($PSBoundParameters.ContainsKey('ActivityName') -or $PSBoundParameters.ContainsKey('Command') -or $ValidateOnly -or $RetryFailed) { throw '-ListPlatforms and -PlatformFile only look at platform files: they cannot be combined with -ActivityName, -Command, -ValidateOnly or -RetryFailed.' }
+        if ($ListPlatforms -and $PSBoundParameters.ContainsKey('PlatformFile')) { throw '-ListPlatforms lists the platform files the tool finds; -PlatformFile checks one file. Use one of them.' }
+        if ($PSBoundParameters.ContainsKey('PlatformName') -and (-not $ListPlatforms)) { throw '-PlatformName belongs to -ListPlatforms: it names the one platform to list.' }
+        $selfTestFailures = @(Invoke-PolicySelfTest)
+        if ($selfTestFailures.Count -gt 0) { throw ("Read-only policy self-test FAILED; refusing to run:`n - " + ($selfTestFailures -join "`n - ")) }
+        # As in a run: the scripts are compared with SHA256SUMS.txt before the shared module is loaded.
+        $platformIntegrity = @()
+        try { $platformIntegrity = @(Test-ToolIntegrity -Directory $PSScriptRoot) }
+        catch { $platformIntegrity = @("The integrity check could not run: $($_.Exception.Message)") }
+        foreach ($problem in $platformIntegrity) { Write-Host "WARNING: $problem" }
+        if (($platformIntegrity.Count -gt 0) -and $RequireIntegrity) { throw "File integrity check failed and -RequireIntegrity was given: $($platformIntegrity -join ' ')" }
+        $platformModule = [System.IO.Path]::Combine($PSScriptRoot, 'PSCatTools.Common.psm1')
+        if (-not [System.IO.File]::Exists($platformModule)) { throw "PSCatTools.Common.psm1 was not found next to this script ($PSScriptRoot). Unpack the whole PSCatTools zip into one folder." }
+        Import-Module -Name $platformModule -Force -ErrorAction Stop
+        $configDirectory = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigPath))
+        $reportArgs = @{ ToolRoot = $PSScriptRoot; ConfigPath = $configDirectory }
+        if ($PSBoundParameters.ContainsKey('PlatformFile')) { $reportArgs['File'] = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PlatformFile)) }
+        if ($PSBoundParameters.ContainsKey('PlatformName')) { $reportArgs['Name'] = $PlatformName }
+        $platformReport = @(Get-PlatformReport @reportArgs)
+        if ($platformReport.Count -eq 0) { throw 'No platform file matches. The platforms that come with the tool are in the folder platforms next to the scripts; your own are in platforms.local beside settings.json.' }
+        foreach ($line in @(Format-PlatformReport -Report $platformReport)) { Write-Host $line }
+        $platformExit = if (@($platformReport | Where-Object { -not $_.Passed }).Count -gt 0) { 2 } else { 0 }
+    }
+    catch {
+        $platformExit = 3
+        [Console]::Error.WriteLine("FATAL: $(Protect-LogText -Text $_.Exception.Message)")
+    }
+    if ($PassThru -and ($platformReport.Count -gt 0)) { $platformReport }
+    exit $platformExit
+}
+
 try {
     # Known before anything can fail: a one-off -Command run never writes status.json and never sends an alert.
     $script:AdHocRun = $PSBoundParameters.ContainsKey('Command')
@@ -4887,8 +5173,7 @@ try {
     if (-not [System.IO.File]::Exists($commonModule)) { throw "PSCatTools.Common.psm1 was not found next to this script ($PSScriptRoot). Unpack the whole PSCatTools zip into one folder." }
     Import-Module -Name $commonModule -Force -ErrorAction Stop
     if ($integrityProblems.Count -eq 0) { Write-ParentLog -Level 'INFO' -EventName 'IntegrityCheck' -Message 'Script files match SHA256SUMS.txt.' }
-    # What the tool knows about each device type is in the platform files next to the scripts.
-    Initialize-PlatformTable -ToolRoot $PSScriptRoot
+    if ($PSBoundParameters.ContainsKey('PlatformName')) { throw '-PlatformName belongs to -ListPlatforms: it names the one platform to list.' }
 
     if (-not $ValidateOnly) {
         $poshSsh = Get-Module -ListAvailable -Name 'Posh-SSH' | Where-Object { $_.Version -ge [version]'4.0.0' } | Select-Object -First 1
@@ -4899,6 +5184,10 @@ try {
     $configDirectory = [System.IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigPath))
     if (-not [System.IO.Path]::IsPathFullyQualified($configDirectory)) { throw "ConfigPath '$ConfigPath' could not be resolved to a fully qualified path." }
     if (-not [System.IO.Directory]::Exists($configDirectory)) { throw "ConfigPath directory not found: $configDirectory" }
+
+    # What the tool knows about each device type is in the platform files: the ones that come with the tool (next to the
+    # scripts) and your own approved ones (platforms.local beside settings.json).
+    Initialize-PlatformTable -ToolRoot $PSScriptRoot -ConfigPath $configDirectory
     $strictPlaceholders = -not $ValidateOnly
     $settingsLoad = Get-Settings -Path ([System.IO.Path]::Combine($configDirectory, 'settings.json')) -Strict $strictPlaceholders
     $settings = $settingsLoad.Settings
@@ -4970,7 +5259,10 @@ try {
     if ($ValidateOnly) {
         $blockedRows = @($plan.Rows | Where-Object { -not $_.Allowed })
         Write-Host ($plan.Rows | Select-Object Device, Scope, Role, Allowed, Rule, Command | Format-Table -AutoSize | Out-String -Width 240)
-        Write-Host ("Pre-flight: {0} command(s) checked, {1} blocked by the read-only policy. No network connection was made and no secret was read." -f @($plan.Rows).Count, $blockedRows.Count)
+        $platformRows = @($plan.Rows | Where-Object { [string]$_.Scope -ceq '(platform)' })
+        $commandRows = @($plan.Rows | Where-Object { [string]$_.Scope -cne '(platform)' })
+        Write-Host ("Pre-flight: {0} command(s) checked, {1} blocked by the read-only policy. No network connection was made and no secret was read." -f $commandRows.Count, ($blockedRows.Count - $platformRows.Count))
+        if ($platformRows.Count -gt 0) { Write-Host ("Pre-flight: {0} device(s) will fail because their platform file is not approved or not valid: {1}. Look at the file in the menu (option W)." -f $platformRows.Count, (@($platformRows | ForEach-Object { "$($_.Device) ($($_.Vendor))" }) -join ', ')) }
         if ($PassThru) { $script:FinalResults = @($plan.Rows) }
         $script:ExitCode = if ($blockedRows.Count -gt 0) { 2 } else { 0 }
     }
@@ -5157,11 +5449,15 @@ try {
             $enabledNames = [string[]]@($inventory.Devices | Where-Object { $_.Enabled } | ForEach-Object { [string]$_.Name })
             # the rules for each saved config go by the platform its backup recorded (last-backup.json)
             $platformAudit = [hashtable]::new([System.StringComparer]::Ordinal)
+            $platformSecret = [hashtable]::new([System.StringComparer]::Ordinal)
             foreach ($platformName in @($script:PlatformTable.Keys)) {
                 $platformRecord = $script:PlatformTable[$platformName]
-                if ($platformRecord.Usable -and ($null -ne $platformRecord.Definition)) { $platformAudit[[string]$platformName] = [string]$platformRecord.Definition['Audit'] }
+                if ($platformRecord.Usable -and ($null -ne $platformRecord.Definition)) {
+                    $platformAudit[[string]$platformName] = [string]$platformRecord.Definition['Audit']
+                    if (@($platformRecord.Definition['Secrets']).Count -gt 0) { $platformSecret[[string]$platformName] = [string[]]@($platformRecord.Definition['Secrets']) }
+                }
             }
-            $reportExtra['Fleet'] = @(Get-PSCatToolsFleetAudit -BackupRoot ([string]$settings.Paths.BackupRoot) -DeviceName $enabledNames -StaleDays ([int]$settings.Report.StaleBackupDays) -PlatformAudit $platformAudit)
+            $reportExtra['Fleet'] = @(Get-PSCatToolsFleetAudit -BackupRoot ([string]$settings.Paths.BackupRoot) -DeviceName $enabledNames -StaleDays ([int]$settings.Report.StaleBackupDays) -PlatformAudit $platformAudit -PlatformSecret $platformSecret)
         }
         catch { Write-RunWarning -EventName 'FleetOverviewFailed' -Message "The overview of all switches could not be built: $($_.Exception.Message)" }
         $reportPath = ''

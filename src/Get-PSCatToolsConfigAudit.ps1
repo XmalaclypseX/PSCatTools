@@ -193,7 +193,10 @@ try {
         $deviceFilter = [string[]]@()
         if ($PSBoundParameters.ContainsKey('Device')) { $deviceFilter = [string[]]@($Device) }
         $hits = @()
-        try { $hits = @(Find-PSCatToolsConfigText -BackupRoot $backupRoot -Pattern $Find -Regex:$Regex -IncludeStartup:$IncludeStartup -DeviceName $deviceFilter) }
+        # Secrets patterns of the platform files hide more in the lines that are shown (the built-in rules always apply).
+        $platformSecret = $null
+        try { $platformSecret = Get-PSCatToolsPlatformSecret -ToolRoot $PSScriptRoot -ConfigPath $configDirectory } catch { $platformSecret = $null }
+        try { $hits = @(Find-PSCatToolsConfigText -BackupRoot $backupRoot -Pattern $Find -Regex:$Regex -IncludeStartup:$IncludeStartup -DeviceName $deviceFilter -PlatformSecret $platformSecret) }
         catch { throw "The search could not run (is the pattern a valid regular expression?): $($_.Exception.Message)" }
         # The text searched for is not repeated here: it would end up in -OutFile and in a transcript, and it may be sensitive.
         Write-AuditLine ("PSCatTools search in saved configs (offline; secrets hidden){0} under {1}" -f $(if ($Regex) { ', regular expression' } else { '' }), $backupRoot)
@@ -213,9 +216,13 @@ try {
         # The rules for each saved config go by the platform its backup recorded (last-backup.json, from release 1.1 on),
         # looked up in the platform files; a folder without a recorded platform is judged from its text.
         $platformAudit = $null
-        try { $platformAudit = Get-PSCatToolsPlatformAudit -ToolRoot $PSScriptRoot }
+        $platformSecret = $null
+        try {
+            $platformAudit = Get-PSCatToolsPlatformAudit -ToolRoot $PSScriptRoot -ConfigPath $configDirectory
+            $platformSecret = Get-PSCatToolsPlatformSecret -ToolRoot $PSScriptRoot -ConfigPath $configDirectory
+        }
         catch { Write-AuditLine ("Note: the platform files could not be read ({0}), so every saved config is judged from its text." -f $_.Exception.Message) }
-        $audits = @(Get-PSCatToolsFleetAudit -BackupRoot $backupRoot -StaleDays $staleDays -PlatformAudit $platformAudit)
+        $audits = @(Get-PSCatToolsFleetAudit -BackupRoot $backupRoot -StaleDays $staleDays -PlatformAudit $platformAudit -PlatformSecret $platformSecret)
         if ($PSBoundParameters.ContainsKey('Device')) {
             $audits = @($audits | Where-Object { $audit = $_; @($Device | Where-Object { ([string]$audit.Device -like $_) -or ([string]$audit.Folder -like $_) }).Count -gt 0 })
         }
