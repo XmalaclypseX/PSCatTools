@@ -171,8 +171,14 @@ A file of your own is used only when all of this holds:
 
 - its form is right;
 - the read-only guard accepts every command it lists;
-- you approved it in the menu (option W), where every command it can send and any broad permission it asks for are
-  shown, and where you type its name to confirm;
+- you approved it in the menu (option W), where you type its name to confirm. Before that the menu shows every
+  command the file can send, what else the file decides (the prompt patterns, when a configuration counts as whole,
+  which lines are ignored in a comparison, what counts as a rejected command, the extra secret patterns), and any
+  broad permission it asks for. Besides `AllowAnyShow`, a broad permission is a setting that can hide a change or a
+  failure: an `IgnoreInDiff` pattern that matches ordinary configuration lines, no `Errors` pattern at all, or
+  `SizeOnly` without `RequiredLines`. The tool finds these by trying each pattern on a few sample lines, so a
+  pattern can hide changes without being flagged: the patterns are listed for you to read, and "none found" is not
+  "none";
 - it has not changed since. The approval is the SHA-256 hash of the file, stored under `ApprovedPlatforms` in
   `settings.json`. When the file changes, even by one character, the approval ends.
 
@@ -186,6 +192,13 @@ What happens otherwise:
 So one edited file cannot stop a nightly backup. The pre-flight (`-ValidateOnly`) names such devices, the prerequisites
 check (`Get-PSCatToolsPrereqs.ps1`) has a row for every platform file, and the menu says at its start when a file is
 waiting for an approval.
+
+**What the approval protects against, and what not.** The approval is stored in `settings.json`, in the same folder
+as `platforms.local`. It makes sure that a file is used only as someone read it: an edit, by mistake or by a
+colleague, ends it. It does not protect against a person or a program that can write to that folder, because whoever
+can change the file can also write the approval. Keep write access to the settings folder to the people who
+administer the tool and to nobody else; the account of the nightly task needs to read it only. No script of the tool
+sets these permissions for you.
 
 To withdraw an approval, remove its entry under `ApprovedPlatforms` in `settings.json`: the devices of that platform
 then fail with `PlatformNotApproved` and are not contacted.

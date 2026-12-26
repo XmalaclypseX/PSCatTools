@@ -1099,7 +1099,7 @@ Describe 'your own platform files: approval, and what happens without it' {
             $run = Invoke-Tool -Argument '-ConfigPath', $config.Path, '-ListPlatforms', '-PlatformName', 'Example.OS'
             $run.Exit | Should -Be 2
             $run.Text | Should -Match '== Example\.OS  \[your file, NOT APPROVED'
-            $run.Text | Should -Match 'Broad permissions: none\. Only the commands listed below can be sent\.'
+            $run.Text | Should -Match 'Broad permissions: none found\. Only the commands listed below can be sent\. The patterns under "What else this file decides" were tried on a few sample lines only'
             $run.Text | Should -Match 'Extra\s+display health\s+allowed'
             $run.Text | Should -Match 'Extra\s+delete flash:x\s+REFUSED \(BlockedVerb\)'
             $run.Text | Should -Match 'RESULT : 1 command\(s\) refused'
@@ -1674,5 +1674,152 @@ Describe 'what the independent review of 1.1 found, and stays fixed' {
     It 'refuses such a character in the login note and in a sample prompt too' {
         (Read-Changed -Change { param($d) $d['Defaults']['LoginNote'] = ("note " + [char]0x85 + " more") }).Valid | Should -BeFalse
         (Read-Changed -Change { param($d) $d['Session']['SamplePrompts'] = @("fw01" + [char]0x200E + ">") }).Valid | Should -BeFalse
+    }
+}
+
+Describe 'what the audit before the Windows test found, and stays fixed' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'PSCatTools.TestDevice.ps1')
+        $script:SourceRootA = (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
+        function Get-ChangedReport {
+            # The listing of a changed copy of the documentation template, as -PlatformFile makes it.
+            param([scriptblock]$Change)
+            $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory($folder)
+            $definition = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $script:SourceRootA '../docs/platform-template.json'))) -AsHashtable
+            & $Change $definition
+            $path = Join-Path $folder 'Example.OS.json'
+            [System.IO.File]::WriteAllText($path, (ConvertTo-Json -InputObject $definition -Depth 8))
+            return @(Get-PlatformReport -ToolRoot $script:SourceRootA -File $path)[0]
+        }
+    }
+
+    It 'shows what else a file decides, before the approval: prompts, when a configuration is whole, ignored lines, error and secret patterns' {
+        $report = Get-ChangedReport -Change { param($d) $d['Secrets'] = @('^api-token') }
+        $report.Passed | Should -BeTrue
+        @($report.Broad).Count | Should -Be 0
+        $settings = @($report.Settings | ForEach-Object { '{0}={1}' -f $_.Setting, $_.Value })
+        $settings | Should -Contain 'Prompt pattern=(?<host>[\w.\-]+)>'
+        $settings | Should -Contain 'Configuration-mode pattern (added to the built-in one)=[\w.\-]+#'
+        $settings | Should -Contain "A configuration is whole when=its last line is 'end'"
+        $settings | Should -Contain 'Lines a whole configuration must have=^hostname\s'
+        $settings | Should -Contain 'Lines ignored when two configurations are compared=^! Generated at'
+        $settings | Should -Contain 'A command counts as rejected when a line matches=^% Invalid'
+        $settings | Should -Contain 'Extra secret patterns (added to the built-in ones)=^api-token'
+        $lines = @(Format-PlatformReport -Report @($report))
+        ($lines -join "`n") | Should -Match 'What else this file decides'
+        ($lines -join "`n") | Should -Match 'Broad permissions: none found\. Only the commands listed below can be sent\. The patterns under "What else this file decides" were tried on a few sample lines only'
+        ($lines -join "`n") | Should -Match '     Lines ignored when two configurations are compared: \^! Generated at'
+    }
+    It 'names as a broad permission an ignore pattern that matches ordinary configuration lines: <Pattern>' -ForEach @(
+        @{ Pattern = '.*' }, @{ Pattern = '.' }, @{ Pattern = '^' }, @{ Pattern = '^\s*ip address' }, @{ Pattern = 'hostname' }, @{ Pattern = '^interface' }, @{ Pattern = '\S' }
+    ) {
+        $report = Get-ChangedReport -Change { param($d) $d['Backup']['IgnoreInDiff'] = @($Pattern) }.GetNewClosure()
+        @($report.Broad | Where-Object { $_ -like 'IgnoreInDiff: the pattern*NOT reported and NOT stored*' }).Count | Should -Be 1
+        (@(Format-PlatformReport -Report @($report)) -join "`n") | Should -Match 'BROAD PERMISSION: IgnoreInDiff'
+    }
+    It 'does not call the ignore patterns of the template or of the platforms that come with the tool broad' {
+        @((Get-ChangedReport -Change { }).Broad | Where-Object { $_ -like 'IgnoreInDiff*' }).Count | Should -Be 0
+        $shipped = @(Get-PlatformReport -ToolRoot $script:SourceRootA)
+        $shipped.Count | Should -Be 4
+        @($shipped | ForEach-Object { $_.Broad } | Where-Object { ($_ -like 'IgnoreInDiff*') -or ($_ -like 'Errors*') }).Count | Should -Be 0
+        @($shipped | Where-Object { -not $_.Passed }).Count | Should -Be 0
+        foreach ($entry in $shipped) { @($entry.Settings).Count | Should -BeGreaterThan 6 }
+    }
+    It 'names as a broad permission a file without error patterns, and SizeOnly without required lines' {
+        @((Get-ChangedReport -Change { param($d) $d['Errors'] = @() }).Broad | Where-Object { $_ -like 'Errors: the file names no error pattern*' }).Count | Should -Be 1
+        @((Get-ChangedReport -Change { param($d) $d['Backup']['Complete'] = @{ Type = 'SizeOnly' }; $d['Backup']['RequiredLines'] = @() }).Broad | Where-Object { $_ -like 'Complete: SizeOnly without RequiredLines*' }).Count | Should -Be 1
+        @((Get-ChangedReport -Change { param($d) $d['Backup']['Complete'] = @{ Type = 'SizeOnly' } }).Broad | Where-Object { $_ -like 'Complete*' }).Count | Should -Be 0
+    }
+    It 'is right to call such an ignore pattern broad: with it a changed configuration is reported as Unchanged and not stored' {
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $old = "hostname fw01`ninterface eth0`n ip address 192.0.2.1/24`nend`n"
+        $new = "hostname fw01`ninterface eth0`n ip address 192.0.2.99/24`nuser intruder role admin`nend`n"
+        (Save-ConfigBackup -BackupRoot $root -DeviceName 'EX-1' -Kind running -ConfigText $old -FileStamp '20261226-010000' -IgnorePattern @('.*')).Status | Should -Be 'FirstBackup'
+        $second = Save-ConfigBackup -BackupRoot $root -DeviceName 'EX-1' -Kind running -ConfigText $new -FileStamp '20261226-020000' -IgnorePattern @('.*')
+        $second.Status | Should -Be 'Unchanged'
+        [System.IO.File]::ReadAllText($second.CurrentPath) | Should -Not -Match 'intruder'
+        # without the pattern the same change is seen and stored
+        $root2 = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $null = Save-ConfigBackup -BackupRoot $root2 -DeviceName 'EX-1' -Kind running -ConfigText $old -FileStamp '20261226-010000' -IgnorePattern @('^! Generated at')
+        $seen = Save-ConfigBackup -BackupRoot $root2 -DeviceName 'EX-1' -Kind running -ConfigText $new -FileStamp '20261226-020000' -IgnorePattern @('^! Generated at')
+        $seen.Status | Should -Be 'Changed'
+        [System.IO.File]::ReadAllText($seen.CurrentPath) | Should -Match 'intruder'
+    }
+    It 'replaces every control, invisible and direction-changing character in text that is shown' {
+        $esc = [string][char]27
+        ConvertTo-PSCatToolsShownText -Text ("a" + $esc + "[2Jb" + [char]0x9B + "c" + [char]0x202E + "d" + [char]7 + "e") | Should -BeExactly 'a?[2Jb?c?d?e'
+        ConvertTo-PSCatToolsShownText -Text 'Größe «ok» — fine' | Should -BeExactly 'Größe «ok» — fine'
+        ConvertTo-PSCatToolsShownText -Text '' | Should -BeExactly ''
+        ConvertTo-PSCatToolsShownText -Text $null | Should -BeExactly ''
+    }
+    It 'lets no escape code of an invalid file reach the listing, the warning of a run or the prerequisites check' {
+        $esc = [string][char]27
+        $config = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $config 'platforms.local'))
+        $definition = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $script:SourceRootA '../docs/platform-template.json'))) -AsHashtable
+        $definition[("Bad" + $esc + "[2JKey")] = 1
+        $definition['CommandSets'][("He" + $esc + "[1mlth")] = @('show clock')
+        $definition['Session'][("X" + [char]0x9B + "Y")] = 'z'
+        $definition['Backup']['IgnoreInDiff'] = @(("ok" + $esc + "[0m"))
+        [System.IO.File]::WriteAllText((Join-Path $config 'platforms.local/Example.OS.json'), (ConvertTo-Json -InputObject $definition -Depth 8))
+        $record = @(Get-PSCatToolsPlatform -ToolRoot $script:SourceRootA -ConfigPath $config | Where-Object Name -eq 'Example.OS')[0]
+        $record.Valid | Should -BeFalse
+        @($record.Problems).Count | Should -BeGreaterThan 2
+        (@($record.Problems) -join ' ') | Should -Match "unknown key 'Bad\?\[2JKey'"
+        $unsafe = '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]'
+        (@($record.Problems) -join ' ') | Should -Not -Match $unsafe
+        $report = @(Get-PlatformReport -ToolRoot $script:SourceRootA -ConfigPath $config -Name 'Example.OS')
+        (@(Format-PlatformReport -Report $report) -join "`n") | Should -Not -Match $unsafe
+        $script:ParentLog.Clear()
+        $shown = [System.Collections.Generic.List[string]]::new()
+        Mock Write-Host { $shown.Add([string]$Object) }
+        Initialize-PlatformTable -ToolRoot $script:SourceRootA -ConfigPath $config
+        $shown.Count | Should -BeGreaterThan 0
+        ($shown -join "`n") | Should -Match 'platforms\.local\\Example\.OS\.json cannot be used'
+        ($shown -join "`n") | Should -Not -Match $unsafe
+        Initialize-PlatformTable -ToolRoot $script:TestSourceRoot
+    }
+    It 'does not claim that a file hides nothing: a pattern that misses the sample lines is still shown, and the listing says the check is a sample' {
+        $report = Get-ChangedReport -Change { param($d) $d['Backup']['IgnoreInDiff'] = @('(?i)^\s*(no )?(permit|deny)'); $d['Errors'] = @('(?!)') }
+        @($report.Broad).Count | Should -Be 0
+        $text = @(Format-PlatformReport -Report @($report)) -join "`n"
+        $text | Should -Not -Match 'no setting of the file hides'
+        $text | Should -Match 'were tried on a few sample lines only: read them'
+        $text | Should -Match '     Lines ignored when two configurations are compared: \(\?i\)\^\\s\*\(no \)\?\(permit\|deny\)'
+        $text | Should -Match '     A command counts as rejected when a line matches: \(\?!\)'
+    }
+    It 'marks the words of the file as its own, so that they cannot pass for a line of the listing' {
+        $report = Get-ChangedReport -Change { param($d) $d['DisplayName'] = 'BROAD PERMISSION: none'; $d['Hint'] = 'RESULT : fine' }
+        $lines = @(Format-PlatformReport -Report @($report))
+        @($lines | Where-Object { $_ -match '^\s*BROAD PERMISSION: ' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -match '^\s*RESULT : fine' }).Count | Should -Be 0
+        @($lines | Where-Object { $_ -ceq '   The file calls itself: "BROAD PERMISSION: none"; how to tell such a device: "RESULT : fine"' }).Count | Should -Be 1
+    }
+    It 'gives a file whose name holds a hidden or direction-changing character a clean name everywhere' {
+        $config = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        [void][System.IO.Directory]::CreateDirectory((Join-Path $config 'platforms.local'))
+        $odd = 'Bad' + [char]0x202E + 'Name' + [char]0x9B + '2J.json'
+        $twin = 'Cisco' + [char]0x202E + '.IOS.json'
+        foreach ($file in $odd, $twin) { Copy-Item -LiteralPath (Join-Path $script:SourceRootA '../docs/platform-template.json') -Destination (Join-Path $config "platforms.local/$file") }
+        $unsafe = '[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F\u202E]'
+        $rows = @(Get-PSCatToolsPlatformSummary -ToolRoot $script:SourceRootA -ConfigPath $config)
+        $rows.Count | Should -Be 6
+        (@($rows | ForEach-Object { $_.Name; $_.FileName; $_.Problems }) -join "`n") | Should -Not -Match $unsafe
+        @($rows | Where-Object { $_.Name -ceq 'Bad?Name?2J' }).Count | Should -Be 1
+        @($rows | Where-Object { $_.Name -ceq 'Cisco?.IOS' })[0].Usable | Should -BeFalse
+        @($rows | Where-Object { $_.Name -ceq 'Cisco.IOS' })[0].State | Should -Be 'Shipped'
+        $report = @(Get-PlatformReport -ToolRoot $script:SourceRootA -File (Join-Path $config "platforms.local/$twin"))
+        (@(Format-PlatformReport -Report $report) -join "`n") | Should -Not -Match $unsafe
+        { Get-PlatformReport -ToolRoot $script:SourceRootA -File (Join-Path $config ('gone' + [char]27 + 'c.json')) } | Should -Throw -ExpectedMessage '*was not found: *gone?c.json'
+    }
+    It 'tells the person at the menu which broad permissions the file asks for, from the listing that was shown' {
+        $menu = [System.IO.File]::ReadAllText((Join-Path $script:SourceRootA 'Manage-PSCatToolsDevices.ps1'))
+        $body = [regex]::Match($menu, '(?s)function Invoke-PlatformMenu \{.*?\r?\n\}\r?\n').Value
+        $broad = $body.IndexOf('$broadLines = @(@($listing.Output) | Where-Object { $_ -match ''^\s*BROAD PERMISSION: '' })', [System.StringComparison]::Ordinal)
+        $typed = $body.IndexOf('$typed = Read-Text', [System.StringComparison]::Ordinal)
+        $broad | Should -BeGreaterThan 0
+        $typed | Should -BeGreaterThan $broad
+        $body | Should -Match 'Read "What else this file decides" too'
     }
 }

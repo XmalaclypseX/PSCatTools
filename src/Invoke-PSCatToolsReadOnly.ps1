@@ -1018,12 +1018,12 @@ function Initialize-PlatformTable {
     foreach ($record in @($records | Where-Object { [string]$_.Source -eq 'Shipped' })) {
         if ($record.Stray) {
             # a file someone put into the tool's own folder: it is left out with a warning, and nothing else is disturbed
-            $strayText = "The file platforms\$([string]$record.FileName) is not used: $(@($record.Problems)[0])"
+            $strayText = "The file platforms\$(ConvertTo-PSCatToolsShownText -Text ([string]$record.FileName)) is not used: $(@($record.Problems)[0])"
             Write-ParentLog -Level 'WARN' -EventName 'PlatformFileNotUsed' -Message $strayText
             Write-Host "WARNING: $strayText"
             continue
         }
-        if (-not $record.Valid) { $broken.Add("platforms\$([string]$record.FileName): $(@($record.Problems) -join ' ')"); continue }
+        if (-not $record.Valid) { $broken.Add("platforms\$(ConvertTo-PSCatToolsShownText -Text ([string]$record.FileName)): $(@($record.Problems) -join ' ')"); continue }
         $refused = @(Get-PlatformCommandVerdict -Record $record | Where-Object { -not $_.Allowed })
         if ($refused.Count -gt 0) { $broken.Add("platforms\$([string]$record.FileName): the read-only guard refuses a command it lists: $(@($refused | ForEach-Object { "'$($_.Command)' ($($_.Rule))" }) -join ', ')"); continue }
         $table[[string]$record.Name] = $record
@@ -1032,7 +1032,7 @@ function Initialize-PlatformTable {
     if ($table.Count -eq 0) { throw "No platform file was found in '$([System.IO.Path]::Combine($ToolRoot, 'platforms'))'. Unpack the whole PSCatTools zip into one folder: the platforms folder belongs next to the scripts." }
     foreach ($record in @($records | Where-Object { [string]$_.Source -eq 'Local' })) {
         $name = [string]$record.Name
-        $where = "platforms.local\$([string]$record.FileName)"
+        $where = "platforms.local\$(ConvertTo-PSCatToolsShownText -Text ([string]$record.FileName))"
         $category = ''
         $text = ''
         if ([string]$record.State -ceq 'Approved') {
@@ -1091,14 +1091,14 @@ function Get-PlatformReport {
     )
     $records = @(Get-PSCatToolsPlatform -ToolRoot $ToolRoot -ConfigPath $ConfigPath)
     if ($File.Length -gt 0) {
-        if (-not [System.IO.File]::Exists($File)) { throw "The platform file was not found: $File" }
+        if (-not [System.IO.File]::Exists($File)) { throw "The platform file was not found: $(ConvertTo-PSCatToolsShownText -Text $File)" }
         $shippedNames = @($records | Where-Object { ([string]$_.Source -eq 'Shipped') -and (-not $_.Stray) } | ForEach-Object { [string]$_.Name })
         $one = Read-PSCatToolsPlatformFile -Path $File -Source 'Local'
         $one | Add-Member -NotePropertyName 'Stray' -NotePropertyValue $false -Force
         if ($one.Valid) { $one.State = 'NotApproved' }
         if (@($shippedNames | Where-Object { $_ -ieq [string]$one.Name }).Count -gt 0) {
             $one.Valid = $false; $one.Definition = $null; $one.State = 'Invalid'
-            $one.Problems = [string[]](@($one.Problems) + @("the name '$([string]$one.Name)' belongs to a platform that comes with the tool. A file of your own cannot replace it: give your platform a name of its own."))
+            $one.Problems = [string[]](@($one.Problems) + @("the name '$(ConvertTo-PSCatToolsShownText -Text ([string]$one.Name))' belongs to a platform that comes with the tool. A file of your own cannot replace it: give your platform a name of its own."))
         }
         $records = @($one)
     }
@@ -1108,6 +1108,7 @@ function Get-PlatformReport {
         $commands = @(Get-PlatformCommandVerdict -Record $record)
         $refused = @($commands | Where-Object { -not $_.Allowed })
         $broad = [System.Collections.Generic.List[string]]::new()
+        $settingRows = [System.Collections.Generic.List[object]]::new()
         $display = ''
         $hint = ''
         if ($null -ne $record.Definition) {
@@ -1115,6 +1116,27 @@ function Get-PlatformReport {
             $hint = [string]$record.Definition['Hint']
             if ([bool]$record.Definition['AllowAnyShow']) { $broad.Add('AllowAnyShow: a job may send ANY command that starts with show to a device of this platform, not only the commands listed below.') }
             if ([bool]$record.Definition['Session']['SupportsEnable']) { $broad.Add('SupportsEnable: the tool may send the command enable, and the enable password from the vault, to a device of this platform.') }
+            # What a file decides besides commands: which changes are reported, when a configuration counts as whole, and
+            # what counts as a rejected command. A setting that can hide a change or a failure is named as a broad permission.
+            $backupPart = $record.Definition['Backup']
+            $ordinaryLines = @('hostname fw01', 'interface eth0', ' ip address 192.0.2.1 255.255.255.0', 'set deviceconfig system hostname fw01', '}', '', 'x')
+            foreach ($pattern in @($backupPart['IgnoreInDiff'])) {
+                $hits = 0
+                try { $ignoreRegex = [regex]::new([string]$pattern, [System.Text.RegularExpressions.RegexOptions]::None, [timespan]::FromSeconds(2)); foreach ($line in $ordinaryLines) { if ($ignoreRegex.IsMatch($line)) { $hits++ } } }
+                catch { $hits = $ordinaryLines.Count }
+                if ($hits -gt 0) { $broad.Add("IgnoreInDiff: the pattern '$(ConvertTo-PSCatToolsShownText -Text ([string]$pattern))' matches ordinary configuration lines. A change in a line it matches is NOT reported and NOT stored as a new backup.") }
+            }
+            if (@($record.Definition['Errors']).Count -eq 0) { $broad.Add('Errors: the file names no error pattern, so a command the device rejects is NOT recognised as failed; its error text is stored as if it were the answer.') }
+            $completeType = [string]$backupPart['Complete']['Type']
+            if (($completeType -ceq 'SizeOnly') -and (@($backupPart['RequiredLines']).Count -eq 0)) { $broad.Add('Complete: SizeOnly without RequiredLines. Nothing in the text says that a configuration is whole; a first backup that was cut off is stored as it is.') }
+            $shown = { param([string]$Label, $Values) $list = @($Values | Where-Object { ([string]$_).Length -gt 0 } | ForEach-Object { ConvertTo-PSCatToolsShownText -Text ([string]$_) }); if ($list.Count -eq 0) { $list = @('(none)') }; foreach ($value in $list) { $settingRows.Add([pscustomobject]@{ Setting = $Label; Value = [string]$value }) } }
+            & $shown 'Prompt pattern' @($record.Definition['Session']['PromptPattern'])
+            & $shown 'Configuration-mode pattern (added to the built-in one)' @($record.Definition['Session']['ConfigModePromptPattern'])
+            & $shown 'A configuration is whole when' @($(if ($completeType -ceq 'LastLine') { "its last line is '$([string]$backupPart['Complete']['Value'])'" } elseif ($completeType -ceq 'BraceBlock') { "it starts with '$([string]$backupPart['Complete']['Value'])' and that block is closed" } else { 'no sign in the text (size check against the stored copy only)' }))
+            & $shown 'Lines a whole configuration must have' @($backupPart['RequiredLines'])
+            & $shown 'Lines ignored when two configurations are compared' @($backupPart['IgnoreInDiff'])
+            & $shown 'A command counts as rejected when a line matches' @($record.Definition['Errors'])
+            & $shown 'Extra secret patterns (added to the built-in ones)' @($record.Definition['Secrets'])
         }
         $report.Add([pscustomobject]@{
                 Name        = [string]$record.Name
@@ -1128,6 +1150,7 @@ function Get-PlatformReport {
                 Problems    = [string[]]@($record.Problems)
                 Notes       = [string[]]@($record.Notes)
                 Broad       = [string[]]$broad.ToArray()
+                Settings    = $settingRows.ToArray()
                 Commands    = $commands
                 Refused     = $refused.Count
                 # the form of the file is right and the guard accepts every command: nothing but an approval is missing
@@ -1153,15 +1176,14 @@ function Format-PlatformReport {
             default       { 'CANNOT BE USED' }
         }
         $lines.Add('')
-        $lines.Add(('== {0}  [{1}]' -f $entry.Name, $stateText))
-        if (([string]$entry.DisplayName).Length -gt 0) {
-            if (([string]$entry.Hint).Length -gt 0 -and ([string]$entry.Hint -cne [string]$entry.DisplayName)) { $lines.Add(('   {0} ({1})' -f $entry.DisplayName, $entry.Hint)) } else { $lines.Add(('   {0}' -f $entry.DisplayName)) }
-        }
-        $lines.Add(('   File   : {0}' -f $entry.Path))
+        $lines.Add(('== {0}  [{1}]' -f (ConvertTo-PSCatToolsShownText -Text ([string]$entry.Name)), $stateText))
+        # the file's own words are marked as such, so that they cannot be taken for a line of this listing
+        if (([string]$entry.DisplayName).Length -gt 0) { $lines.Add(('   The file calls itself: "{0}"; how to tell such a device: "{1}"' -f $entry.DisplayName, $entry.Hint)) }
+        $lines.Add(('   File   : {0}' -f (ConvertTo-PSCatToolsShownText -Text ([string]$entry.Path))))
         $lines.Add(('   SHA-256: {0}' -f $entry.Sha256))
         foreach ($problem in @($entry.Problems)) { $lines.Add(('   PROBLEM: {0}' -f $problem)) }
         foreach ($note in @($entry.Notes)) { $lines.Add(('   Note   : {0}' -f $note)) }
-        if (@($entry.Broad).Count -eq 0) { if (@($entry.Commands).Count -gt 0) { $lines.Add('   Broad permissions: none. Only the commands listed below can be sent.') } }
+        if (@($entry.Broad).Count -eq 0) { if (@($entry.Commands).Count -gt 0) { $lines.Add('   Broad permissions: none found. Only the commands listed below can be sent. The patterns under "What else this file decides" were tried on a few sample lines only: read them, they decide which changes are reported and what counts as a failure.') } }
         else { foreach ($broad in @($entry.Broad)) { $lines.Add(('   BROAD PERMISSION: {0}' -f $broad)) } }
         if (@($entry.Commands).Count -gt 0) {
             $lines.Add('   Commands this file can make the tool send (the read-only guard checks each one, here and again before it is sent):')
@@ -1171,6 +1193,10 @@ function Format-PlatformReport {
                 $answer = if ($command.Allowed) { 'allowed' } else { 'REFUSED ({0}): {1}' -f $command.Rule, $command.Reason }
                 $lines.Add(('     {0}  {1}  {2}' -f ([string]$command.Role).PadRight($width), ([string]$command.Command).PadRight($commandWidth), $answer))
             }
+        }
+        if (@($entry.Settings).Count -gt 0) {
+            $lines.Add('   What else this file decides (which changes are reported, when a configuration is whole, what counts as a failure):')
+            foreach ($setting in @($entry.Settings)) { $lines.Add(('     {0}: {1}' -f $setting.Setting, $setting.Value)) }
         }
         if ([int]$entry.Refused -gt 0) { $lines.Add(('   RESULT : {0} command(s) refused by the read-only guard. The file cannot be used until they are taken out.' -f $entry.Refused)) }
         elseif (-not $entry.Passed) { $lines.Add('   RESULT : the file cannot be used as it is.') }

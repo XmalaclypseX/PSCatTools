@@ -1271,12 +1271,16 @@ function Read-PSCatToolsPlatformFile {
     )
     $problems = [System.Collections.Generic.List[string]]::new()
     $notes = [System.Collections.Generic.List[string]]::new()
-    $fileName = [System.IO.Path]::GetFileName($Path)
-    $name = [System.IO.Path]::GetFileNameWithoutExtension($Path)
+    # A file name can hold characters that hide or reorder what a terminal shows. The name and the file name of the record
+    # are what every script shows and compares, so they never hold such a character (a file with one has no plain name and
+    # is not valid anyway). Path stays what the file system says; it is cleaned where it is shown.
+    $fileName = ConvertTo-PSCatToolsShownText -Text ([System.IO.Path]::GetFileName($Path))
+    $name = ConvertTo-PSCatToolsShownText -Text ([System.IO.Path]::GetFileNameWithoutExtension($Path))
     $record = [ordered]@{ Name = $name; FileName = $fileName; Path = $Path; Source = $Source; Sha256 = ''; Valid = $false; Problems = @(); Notes = @(); Definition = $null; State = 'Invalid'; Usable = $false }
     $finish = {
-        $record['Problems'] = [string[]]$problems.ToArray()
-        $record['Notes'] = [string[]]$notes.ToArray()
+        # a problem text can quote a key or a value of the file: nothing of it reaches a screen with a control character
+        $record['Problems'] = [string[]]@($problems.ToArray() | ForEach-Object { ConvertTo-PSCatToolsShownText -Text $_ })
+        $record['Notes'] = [string[]]@($notes.ToArray() | ForEach-Object { ConvertTo-PSCatToolsShownText -Text $_ })
         $record['Valid'] = ($problems.Count -eq 0) -and ($null -ne $record['Definition'])
         if (-not $record['Valid']) { $record['Definition'] = $null }
         return [pscustomobject]$record
@@ -1746,6 +1750,7 @@ function Get-PSCatToolsPlatform {
             $records.Add($record)
         }
     }
+    foreach ($record in $records) { $record.Problems = [string[]]@(@($record.Problems) | ForEach-Object { ConvertTo-PSCatToolsShownText -Text $_ }) }
     return $records.ToArray()
 }
 
@@ -1817,6 +1822,21 @@ function Get-PSCatToolsPlatformSecret {
     return $map
 }
 
+function ConvertTo-PSCatToolsShownText {
+    <#
+    .SYNOPSIS
+        A text as it may be shown on a screen: every control, invisible or direction-changing character is replaced by '?'.
+    .DESCRIPTION
+        For text that comes from a platform file or its name (a problem that quotes a key, a file name, a pattern). Such
+        text must not be able to move the cursor, clear the screen or reorder what is shown. Pure.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowNull()][AllowEmptyString()][string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    return [regex]::Replace($Text, $script:PlatformUnsafeTextPattern, '?')
+}
+
 function Get-PSCatToolsPlatformPagingCommand {
     <#
     .SYNOPSIS
@@ -1881,4 +1901,4 @@ Export-ModuleMember -Function Expand-PSCatToolsPath, Test-PSCatToolsUnsetVariabl
     ConvertTo-PSCatToolsConfigLine, Test-PSCatToolsPanosConfig, Get-PSCatToolsPanosFileCheck, Get-PSCatToolsSecretStorage, Get-PSCatToolsConfigSecret, Hide-PSCatToolsConfigSecret, Get-PSCatToolsConfigHeader,
     Compare-PSCatToolsSavedConfig, Get-PSCatToolsConfigFinding, Get-PSCatToolsBackupFolder, Get-PSCatToolsFolderAudit, Get-PSCatToolsFleetAudit, Find-PSCatToolsConfigText,
     Get-PSCatToolsConfigPromptPattern, Get-PSCatToolsReportItem, Get-PSCatToolsPlatformFolder, Split-PSCatToolsPromptPattern, Get-PSCatToolsPromptRegexText, Read-PSCatToolsPlatformFile,
-    Get-PSCatToolsPlatformApproval, Get-PSCatToolsPlatform, Get-PSCatToolsPlatformCommand, Get-PSCatToolsPlatformSummary, Get-PSCatToolsPlatformAudit, Get-PSCatToolsPlatformSecret, Hide-PSCatToolsExtraSecret, Get-PSCatToolsPlatformPagingCommand
+    Get-PSCatToolsPlatformApproval, Get-PSCatToolsPlatform, Get-PSCatToolsPlatformCommand, Get-PSCatToolsPlatformSummary, Get-PSCatToolsPlatformAudit, Get-PSCatToolsPlatformSecret, Hide-PSCatToolsExtraSecret, Get-PSCatToolsPlatformPagingCommand, ConvertTo-PSCatToolsShownText

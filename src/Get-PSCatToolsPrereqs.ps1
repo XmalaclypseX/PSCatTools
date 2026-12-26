@@ -223,15 +223,16 @@ Invoke-Section 'Platforms' {
     $script:Platforms = @(Get-PSCatToolsPlatformSummary -ToolRoot $PSScriptRoot -ConfigPath $ConfigDir)
     if (@($script:Platforms | Where-Object { $_.Usable }).Count -eq 0) { Add-Check 'Platforms' 'platforms' 'FAIL' "no usable platform file in $([System.IO.Path]::Combine($PSScriptRoot, 'platforms')); unpack the whole PSCatTools zip into one folder" }
     foreach ($platform in $script:Platforms) {
-        $where = if ($platform.Source -eq 'Shipped') { "platforms\$($platform.FileName)" } else { "platforms.local\$($platform.FileName)" }
+        $shownFile = ConvertTo-PSCatToolsShownText -Text ([string]$platform.FileName)
+        $where = if ($platform.Source -eq 'Shipped') { "platforms\$shownFile" } else { "platforms.local\$shownFile" }
         switch ([string]$platform.State) {
-            'Shipped'     { Add-Check 'Platforms' $platform.Name 'PASS' "comes with the tool ($where): $($platform.DisplayName)" }
-            'Approved'    { Add-Check 'Platforms' $platform.Name 'PASS' "your file ($where), approved: $($platform.DisplayName)" }
-            'NotApproved' { Add-Check 'Platforms' $platform.Name 'WARN' "your file ($where) is not approved yet; a device of this platform fails with PlatformNotApproved until you approve the file in the menu (option W)" }
-            'Changed'     { Add-Check 'Platforms' $platform.Name 'WARN' "your file ($where) was changed after it was approved, so the approval has ended; a device of this platform fails with PlatformNotApproved until you approve the file again in the menu (option W)" }
+            'Shipped'     { Add-Check 'Platforms' (ConvertTo-PSCatToolsShownText -Text ([string]$platform.Name)) 'PASS' "comes with the tool ($where): $($platform.DisplayName)" }
+            'Approved'    { Add-Check 'Platforms' (ConvertTo-PSCatToolsShownText -Text ([string]$platform.Name)) 'PASS' "your file ($where), approved: $($platform.DisplayName)" }
+            'NotApproved' { Add-Check 'Platforms' (ConvertTo-PSCatToolsShownText -Text ([string]$platform.Name)) 'WARN' "your file ($where) is not approved yet; a device of this platform fails with PlatformNotApproved until you approve the file in the menu (option W)" }
+            'Changed'     { Add-Check 'Platforms' (ConvertTo-PSCatToolsShownText -Text ([string]$platform.Name)) 'WARN' "your file ($where) was changed after it was approved, so the approval has ended; a device of this platform fails with PlatformNotApproved until you approve the file again in the menu (option W)" }
             default       {
                 $verdict = if (($platform.Source -eq 'Shipped') -and (-not $platform.Stray)) { 'FAIL' } else { 'WARN' }
-                Add-Check 'Platforms' $platform.Name $verdict "$where cannot be used: $(@($platform.Problems) -join ' ')"
+                Add-Check 'Platforms' (ConvertTo-PSCatToolsShownText -Text ([string]$platform.Name)) $verdict "$where cannot be used: $(@($platform.Problems) -join ' ')"
             }
         }
     }

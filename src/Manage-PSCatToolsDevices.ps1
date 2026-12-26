@@ -1907,7 +1907,7 @@ function Invoke-PlatformMenu {
             'Changed'     { 'your file, CHANGED after its approval (its devices fail with PlatformNotApproved)' }
             default       { 'cannot be used: ' + (@($rows[$i].Problems) | Select-Object -First 1) }
         }
-        Write-Host ('  {0,2}  {1,-20} {2}' -f ($i + 1), $rows[$i].Name, $stateText)
+        Write-Host ('  {0,2}  {1,-20} {2}' -f ($i + 1), (ConvertTo-PSCatToolsShownText -Text ([string]$rows[$i].Name)), $stateText)
     }
     Write-Host ('  Your own platform files belong in: {0}' -f [System.IO.Path]::Combine($script:ConfigDir, 'platforms.local'))
     $names = [string[]]@($rows | ForEach-Object { [string]$_.Name })
@@ -1925,7 +1925,12 @@ function Invoke-PlatformMenu {
     Write-Host ''
     Write-Host '  Approving means: from the next run on, the tool sends the commands listed above to every device of this platform.' -ForegroundColor Yellow
     Write-Host '  Read the list. The read-only guard has accepted each command, but only you know whether it is harmless on this device type.'
-    if (@($row.Commands).Count -gt 0 -and [bool]$row.AllowAnyShow) { Write-Host '  This file also asks for a broad permission (AllowAnyShow): any command that starts with show may be sent.' -ForegroundColor Yellow }
+    Write-Host '  Read "What else this file decides" too: those patterns decide which changes are reported and what counts as a failure.'
+    $broadLines = @(@($listing.Output) | Where-Object { $_ -match '^\s*BROAD PERMISSION: ' })
+    if ($broadLines.Count -gt 0) {
+        Write-Host ('  This file asks for {0} broad permission(s):' -f $broadLines.Count) -ForegroundColor Yellow
+        foreach ($broadLine in $broadLines) { Write-Host ('   ' + $broadLine.Trim()) -ForegroundColor Yellow }
+    }
     $typed = Read-Text -Prompt ("  Type the name of the platform ({0}) to approve this file, or Enter to leave it unapproved" -f $row.Name)
     if ($typed -cne [string]$row.Name) { Write-Host '  Not approved. Nothing was changed.'; return }
     # The file that is approved is the file that was shown: it must not have changed in between.
