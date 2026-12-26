@@ -90,6 +90,10 @@
 .PARAMETER PlatformFile
     Offline: checks one platform file wherever it is (for the author of a file, before it is copied to platforms.local).
     Same output and exit codes as -ListPlatforms. It approves nothing.
+.PARAMETER LoadOnly
+    Only for a script that dot-sources this one to use its functions (Test-PSCatToolsPlatform.ps1, which replays a saved
+    session against a simulated device): the functions and constants are defined and nothing else happens. Started any
+    other way, -LoadOnly ends with exit code 3 and runs nothing.
 .NOTES
     Tested floor : PowerShell 7.6+ (LTS, .NET 10) and Posh-SSH 4.0+ (vanilla SSH.NET; use Get-SSHAlgorithm for legacy IOS KEX issues).
     -WhatIf / -Confirm / -Verbose: -WhatIf and -Confirm apply to LOCAL ARCHIVE PRUNING only. Backups, diffs, logs and reports
@@ -162,7 +166,9 @@ param(
     [string]$PlatformName,
 
     [ValidateNotNullOrEmpty()]
-    [string]$PlatformFile
+    [string]$PlatformFile,
+
+    [switch]$LoadOnly
 )
 
 Set-StrictMode -Version Latest
@@ -171,7 +177,7 @@ $ErrorActionPreference = 'Stop'
 #region 01 Constants
 
 $script:ToolName          = 'Invoke-PSCatToolsReadOnly'
-$script:ToolVersion       = '1.0.1'
+$script:ToolVersion       = '1.1.0'
 $script:AdHocActivityName = 'AdHoc'   # the built-in activity that -Command runs as
 $script:SafeNameRegex     = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'   # use with -cmatch (ASCII only, no trailing dot, max 64)
 $script:ReservedNameRegex = '^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)'          # Windows reserved device names (case-insensitive)
@@ -5094,6 +5100,12 @@ function Write-RunStatus {
 $script:RunStartUtc = [datetime]::UtcNow
 $script:RunId = 'PSCat_' + (Get-StampUtc -Moment $script:RunStartUtc)
 $script:FileStamp = Get-FileStamp -Moment $script:RunStartUtc
+# -LoadOnly: this script was dot-sourced for its functions and constants. Nothing below runs.
+if ($LoadOnly) {
+    if ($MyInvocation.InvocationName -ne '.') { [Console]::Error.WriteLine('FATAL: -LoadOnly is only for a script that dot-sources this one to use its functions. Nothing was run.'); exit 3 }
+    return
+}
+
 $script:ExitCode = 3
 $script:FinalResults = @()
 $script:PostProcessWarnings = 0

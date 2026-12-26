@@ -1262,3 +1262,154 @@ Describe 'your own platform files: approval, and what happens without it' {
         }
     }
 }
+
+Describe 'tools for the author of a platform file' {
+    BeforeAll {
+        $script:SourceRoot8 = (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
+        $script:DocsRoot8 = (Resolve-Path (Join-Path $PSScriptRoot '../docs')).Path
+        $script:Pwsh8 = (Get-Process -Id $PID).Path
+        function Invoke-AuthorTool {
+            param([string[]]$Argument)
+            $output = & $script:Pwsh8 -NoLogo -NoProfile -NonInteractive -File (Join-Path $script:SourceRoot8 'Test-PSCatToolsPlatform.ps1') @Argument 2>&1
+            return [pscustomobject]@{ Exit = $LASTEXITCODE; Text = (@($output | ForEach-Object { [string]$_ }) -join "`n") }
+        }
+        function New-WorkFolder {
+            $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory($folder)
+            return $folder
+        }
+        function Get-ReplayFolder { return @(Get-ChildItem -LiteralPath ([System.IO.Path]::GetTempPath()) -Directory -Filter 'PSCatTools-replay-*' | ForEach-Object { $_.FullName }) }
+        $script:SessionText = '{ "Prompt": "fw01>", "Banner": "Example OS 9.1 - made up", "Rejected": "% Invalid input", "Answers": { "terminal length 0": "", "show running-config": [ "! made up", "hostname fw01", "interface eth0", "end" ], "show version": "Example OS 9.1\nUptime 3 days", "show lldp neighbors": "Neighbors: 0", "show clock": "12:00:00 UTC", "show users": "backupuser cli" } }'
+    }
+
+    It 'ships a template that is a valid platform file under its own name and explains every key a file can have' {
+        $folder = New-WorkFolder
+        $path = Join-Path $folder 'Example.OS.json'
+        Copy-Item -LiteralPath (Join-Path $script:DocsRoot8 'platform-template.json') -Destination $path
+        $record = Read-PSCatToolsPlatformFile -Path $path -Source 'Local'
+        $record.Problems | Should -BeNullOrEmpty
+        $record.Notes | Should -BeNullOrEmpty
+        $record.Valid | Should -BeTrue
+        $record.Definition['AllowAnyShow'] | Should -BeFalse
+        $template = [System.IO.File]::ReadAllText($path)
+        foreach ($key in 'SchemaVersion', 'Name', 'DisplayName', 'Hint', 'Defaults', 'Session', 'Backup', 'Reports', 'CommandSets', 'ExtraReadOnlyCommands', 'AllowAnyShow', 'Errors', 'Secrets', 'ReportSummary', 'Audit',
+            'CredentialSecretName', 'Group', 'LoginNote', 'PromptPattern', 'ConfigModePromptPattern', 'PagingCommand', 'ExitCommand', 'SamplePrompts', 'SampleConfigPrompts', 'RunningConfig', 'StartupConfig', 'Complete', 'RequiredLines', 'IgnoreInDiff') {
+            $template | Should -Match ('"_?' + $key + '"\s*:') -Because $key
+        }
+    }
+    It 'checks a file and says how to go on, without a session and without writing anything' {
+        $folder = New-WorkFolder
+        $path = Join-Path $folder 'Example.OS.json'
+        Copy-Item -LiteralPath (Join-Path $script:DocsRoot8 'platform-template.json') -Destination $path
+        $run = Invoke-AuthorTool -Argument '-Path', $path, '-ConfigPath', $folder
+        $run.Exit | Should -Be 0
+        $run.Text | Should -Match 'STEP 1: CHECK'
+        $run.Text | Should -Match 'RESULT : the form of the file is right and the read-only guard accepts every command it lists\.'
+        $run.Text | Should -Match 'approve it in the menu \(option W\)'
+        $run.Text | Should -Not -Match 'STEP 2'
+        @(Get-ChildItem -LiteralPath $folder -Recurse -File).Count | Should -Be 1
+    }
+    It 'stops after the check, with exit code 2, when the guard refuses a command of the file' {
+        $folder = New-WorkFolder
+        $path = Join-Path $folder 'Example.OS.json'
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:DocsRoot8 'platform-template.json')).Replace('"ExtraReadOnlyCommands": []', '"ExtraReadOnlyCommands": [ "reload" ]')
+        [System.IO.File]::WriteAllText($path, $text)
+        $session = Join-Path $folder 'session.json'
+        [System.IO.File]::WriteAllText($session, $script:SessionText)
+        $run = Invoke-AuthorTool -Argument '-Path', $path, '-SessionFile', $session, '-ConfigPath', $folder
+        $run.Exit | Should -Be 2
+        $run.Text | Should -Match 'Extra\s+reload\s+REFUSED'
+        $run.Text | Should -Match 'did not pass the check'
+        $run.Text | Should -Not -Match 'STEP 2'
+    }
+    It 'replays a saved session: shows what the tool would send, how each job ends and what it stores, then removes its folder' {
+        $folder = New-WorkFolder
+        $path = Join-Path $folder 'Example.OS.json'
+        Copy-Item -LiteralPath (Join-Path $script:DocsRoot8 'platform-template.json') -Destination $path
+        $session = Join-Path $folder 'session.json'
+        [System.IO.File]::WriteAllText($session, $script:SessionText)
+        $before = @(Get-ReplayFolder)
+        $run = Invoke-AuthorTool -Argument '-Path', $path, '-SessionFile', $session, '-ConfigPath', $folder
+        $run.Text | Should -Match 'REPLAY RESULT: every job succeeded with these answers\.'
+        $run.Exit | Should -Be 0
+        $sent = @([regex]::Matches($run.Text, '(?m)^  > (.+)$') | ForEach-Object { $_.Groups[1].Value.Trim() })
+        $sent | Should -Be @('terminal length 0', 'show running-config', 'show version', 'show lldp neighbors', 'show clock', 'show version', 'show users', 'exit')
+        $run.Text | Should -Match 'Backup\s+FirstBackup'
+        $run.Text | Should -Match 'Backups[\\/]fw01[\\/]Current[\\/]running-config\.txt\s+\(4 line\(s\)\)'
+        $run.Text | Should -Not -Match 'no answer for'
+        @(Get-ReplayFolder) | Should -Be $before
+        @(Get-ChildItem -LiteralPath $folder -Recurse -File).Count | Should -Be 2
+    }
+    It 'ends with exit code 1 and names the reason when the saved answers do not fit the file: <Case>' -ForEach @(
+        @{ Case = 'a configuration without its last line'; Old = '"interface eth0", "end"'; New = '"interface eth0"'; Like = 'Backup\s+Failed' }
+        @{ Case = 'a configuration without a required line'; Old = '"hostname fw01", '; New = ''; Like = 'Backup\s+Failed' }
+        @{ Case = 'a command the device rejects'; Old = '"show clock": "12:00:00 UTC"'; New = '"show clock": "% Invalid input"'; Like = 'Set\.Health\s+Failed' }
+        @{ Case = 'a command with no saved answer'; Old = ', "show users": "backupuser cli"'; New = ''; Like = 'no answer for[^\n]*\n\s+show users' }
+        @{ Case = 'a prompt the pattern does not know'; Old = '"Prompt": "fw01>"'; New = '"Prompt": "fw01 $"'; Like = 'Failed' }
+        @{ Case = 'a configuration-mode prompt'; Old = '"Prompt": "fw01>"'; New = '"Prompt": "fw01#"'; Like = 'Failed' }
+    ) {
+        $folder = New-WorkFolder
+        $path = Join-Path $folder 'Example.OS.json'
+        Copy-Item -LiteralPath (Join-Path $script:DocsRoot8 'platform-template.json') -Destination $path
+        $session = Join-Path $folder 'session.json'
+        $script:SessionText.Contains($Old) | Should -BeTrue
+        [System.IO.File]::WriteAllText($session, $script:SessionText.Replace($Old, $New))
+        $before = @(Get-ReplayFolder)
+        $run = Invoke-AuthorTool -Argument '-Path', $path, '-SessionFile', $session, '-ConfigPath', $folder
+        $run.Exit | Should -Be 1
+        $run.Text | Should -Match $Like
+        $run.Text | Should -Match 'REPLAY RESULT: \d+ job\(s\) did not succeed'
+        @(Get-ReplayFolder) | Should -Be $before
+    }
+    It 'replays the recorded answers of <Platform> with the platform file that comes with the tool, and every job succeeds' -ForEach @(
+        @{ Platform = 'ios'; File = 'Cisco.IOS.json' }, @{ Platform = 'iosxe'; File = 'Cisco.IOSXE.json' }, @{ Platform = 'nxos'; File = 'Cisco.NXOS.json' }, @{ Platform = 'panos'; File = 'PaloAlto.PANOS.json' }
+    ) {
+        # The same answers the recorded-behaviour tests use. A shipped file is checked under a name of its own, as an
+        # author would do with a copy: the check refuses a file that takes the name of a platform that comes with the tool.
+        $answers = (ConvertFrom-Json -InputObject (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'data/sim/answers.json') -Raw) -AsHashtable)['Platforms'][$Platform]
+        $folder = New-WorkFolder
+        $path = Join-Path $folder 'Copy.Of.json'
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:SourceRoot8 "platforms/$File")) -replace '"Name":\s*"[^"]+"', '"Name": "Copy.Of"' -replace '"SupportsEnable":\s*true,?', ''
+        [System.IO.File]::WriteAllText($path, $text)
+        $session = Join-Path $folder 'session.json'
+        [System.IO.File]::WriteAllText($session, (ConvertTo-Json -InputObject ([ordered]@{ Prompt = [string]$answers['Prompt']; Banner = [string]$answers['Motd']; Rejected = @($answers['Invalid']); Answers = $answers['Answers'] }) -Depth 6))
+        $run = Invoke-AuthorTool -Argument '-Path', $path, '-SessionFile', $session, '-ConfigPath', $folder
+        $run.Text | Should -Match 'REPLAY RESULT: every job succeeded with these answers\.'
+        $run.Exit | Should -Be 0
+    }
+    It 'refuses a session file that is not in the form the guide describes' -ForEach @(
+        @{ Text = '{ "Answers": {} }'; Like = 'needs a Prompt' }, @{ Text = '{ "Prompt": "fw01>" }'; Like = 'needs Answers' }
+        @{ Text = '{ "Prompt": "fw01>", "Answers": {}, "Password": "x" }'; Like = "unknown key 'Password'" }, @{ Text = 'not json'; Like = 'not valid JSON' }
+    ) {
+        $folder = New-WorkFolder
+        $path = Join-Path $folder 'Example.OS.json'
+        Copy-Item -LiteralPath (Join-Path $script:DocsRoot8 'platform-template.json') -Destination $path
+        $session = Join-Path $folder 'session.json'
+        [System.IO.File]::WriteAllText($session, $Text)
+        $run = Invoke-AuthorTool -Argument '-Path', $path, '-SessionFile', $session, '-ConfigPath', $folder
+        $run.Exit | Should -Be 3
+        $run.Text | Should -Match $Like
+    }
+    It 'never reaches Posh-SSH: the three commands are stand-ins of the script, checked before the replay starts' {
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:SourceRoot8 'Test-PSCatToolsPlatform.ps1'))
+        foreach ($name in 'New-SSHSession', 'New-SSHShellStream', 'Remove-SSHSession') { $text | Should -Match ("(?m)^function " + $name + " \{") }
+        $check = $text.IndexOf("is not the one this script defines, so the replay was not started", [System.StringComparison]::Ordinal)
+        $start = $text.IndexOf('$work = Invoke-DeviceWork', [System.StringComparison]::Ordinal)
+        $check | Should -BeGreaterThan 0
+        $start | Should -BeGreaterThan $check
+        $text | Should -Not -Match 'Import-Module[^\r\n]*Posh-SSH'
+        $text | Should -Not -Match 'Get-Secret|Unlock-SecretStore'
+    }
+    It 'does nothing and ends with 3 when the tool is started with -LoadOnly instead of being dot-sourced' {
+        $folder = New-WorkFolder
+        $output = & $script:Pwsh8 -NoLogo -NoProfile -NonInteractive -File (Join-Path $script:SourceRoot8 'Invoke-PSCatToolsReadOnly.ps1') -ConfigPath $folder -LoadOnly 2>&1
+        $LASTEXITCODE | Should -Be 3
+        (@($output | ForEach-Object { [string]$_ }) -join ' ') | Should -Match '-LoadOnly is only for a script that dot-sources this one'
+        @(Get-ChildItem -LiteralPath $folder -Recurse -Force).Count | Should -Be 0
+    }
+    It 'lists the author tool in SHA256SUMS.txt and in the guide' {
+        [System.IO.File]::ReadAllText((Join-Path $script:SourceRoot8 'SHA256SUMS.txt')) | Should -Match '(?m)^[0-9A-F]{64}  Test-PSCatToolsPlatform\.ps1$'
+        $guide = [System.IO.File]::ReadAllText((Join-Path $script:DocsRoot8 'platform-guide.md'))
+        foreach ($word in 'Test-PSCatToolsPlatform.ps1', 'platform-template.json', 'platforms.local', 'PlatformNotApproved', 'PlatformInvalid', 'AllowAnyShow', 'SessionFile', 'option W', '-ListPlatforms') { $guide | Should -Match ([regex]::Escape($word)) -Because $word }
+    }
+}

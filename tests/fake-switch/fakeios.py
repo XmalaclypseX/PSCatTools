@@ -44,7 +44,7 @@ class Device:
         self.bind = spec.get('bind', '127.0.0.1')
         self.port = int(spec.get('port', 22))
         self.hostname = spec.get('hostname', self.name)
-        self.platform = spec.get('platform', 'ios')          # ios | iosxe | nxos | panos
+        self.platform = spec.get('platform', 'ios')          # ios | iosxe | nxos | panos | exampleos (made up)
         self.user = spec.get('user', 'backupuser')
         # No built-in login password: it comes from the lab file or from the environment, so none is stored in this file.
         self.password = spec.get('password') or os.environ.get('FAKE_SWITCH_PASSWORD', '')
@@ -269,6 +269,38 @@ def panos_command(dev, f, sid, cmd):
     return ['Unknown command: %s' % cmd.split(' ')[0]], None
 
 
+def example_command(dev, f, sid, cmd):
+    """A made-up device type ('exampleos') that no script of the tool knows: it exists to show that a platform file is
+    all a new device type needs. Its prompt is '<hostname>>', a prompt that ends in '#' is its configuration mode, and it
+    answers a handful of show commands. Returns (lines, action)."""
+    low = cmd.lower()
+    if low in ('exit', 'logout', 'quit'):
+        return [], 'exit'
+    reject = f.get('reject', {})
+    if low in reject:
+        return [str(reject[low])], None
+    if low == 'terminal length 0':
+        return [], None
+    if low == 'configure':
+        return ['Entering configuration mode'], 'configure'
+    table = {
+        'show running-config': lambda: ['! made-up configuration of a made-up device type', 'hostname %s' % dev.hostname, '!',
+                                        'interface eth0', ' ip address 192.0.2.61/24', '!', 'user backupuser role read-only',
+                                        'shared-phrase made-up-phrase-1', '!', 'end'],
+        'show version': lambda: ['Example OS 9.1 (made up)', 'Uptime: 3 days', ''],
+        'show inventory': lambda: ['Chassis EX-SIM  serial 000000', ''],
+        'show arp': lambda: ['192.0.2.2  00:00:5e:00:53:02  eth0', ''],
+        'show mac table': lambda: ['00:00:5e:00:53:02  eth0', ''],
+        'show interfaces': lambda: ['eth0  up  1000/full', ''],
+        'show lldp neighbors': lambda: ['Neighbors: 0', ''],
+        'show clock': lambda: [time.strftime('%H:%M:%S UTC', time.gmtime()), ''],
+        'show users': lambda: ['%s  192.0.2.200  cli' % dev.user, ''],
+    }
+    if low in table:
+        return table[low](), None
+    return ['% Invalid input'], None
+
+
 def invalid_input(dev, line):
     if dev.platform == 'nxos':
         return ['                ^', "% Invalid command at '^' marker."]
@@ -283,6 +315,8 @@ def run_command(dev, f, sid, line):
         return [], None
     if dev.platform == 'panos':
         return panos_command(dev, f, sid, cmd)
+    if dev.platform == 'exampleos':
+        return example_command(dev, f, sid, cmd)
     if low in ('exit', 'logout', 'quit'):
         return [], 'exit'
     if low in ('enable', 'en'):
@@ -426,7 +460,7 @@ def send_text(chan, text, f):
 
 
 def shell(chan, dev, sid, f, srv):
-    level = '>' if (f.get('start_user_exec') or dev.platform == 'panos') else '#'
+    level = '>' if (f.get('start_user_exec') or dev.platform in ('panos', 'exampleos')) else '#'
     state = {'mode': f.get('prompt_mode', ''), 'level': level}
 
     def prompt():
@@ -488,7 +522,7 @@ def shell(chan, dev, sid, f, srv):
             if dev.platform == 'panos' and line.strip() == 'set cli pager off' and not f.get('pager'):
                 paging_off = True
             out, action = run_command(dev, f, sid, line)
-            if state['level'] == '>' and re.match(r'show (running|startup)-config', ' '.join(line.strip().lower().split())):
+            if state['level'] == '>' and dev.platform != 'exampleos' and re.match(r'show (running|startup)-config', ' '.join(line.strip().lower().split())):
                 out, action = invalid_input(dev, line), None     # real IOS refuses these in user EXEC
             if action == 'configure':
                 state['level'] = '#'
@@ -578,8 +612,8 @@ def shell(chan, dev, sid, f, srv):
             if out:
                 send_text(chan, '\r\n'.join(out) + '\r\n', f)
             if key == f.get('config_mode_after'):
-                if dev.platform == 'panos':
-                    state['level'] = '#'          # PAN-OS: admin@fw# is configuration mode
+                if dev.platform in ('panos', 'exampleos'):
+                    state['level'] = '#'          # PAN-OS: admin@fw# is configuration mode; the made-up type: host#
                 else:
                     state['mode'] = '(config)'
                 dev.log(sid, 'FAULT config_mode_after: prompt is now a configuration-mode prompt')

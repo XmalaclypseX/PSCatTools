@@ -1,0 +1,76 @@
+{
+  "_how_to_use": "Copy this file to the folder platforms.local beside settings.json and name it <Name>.json (for this template: Example.OS.json). Every key that starts with _ is a comment and is ignored. Check the file with Test-PSCatToolsPlatform.ps1, then approve it in the menu (option W). docs/platform-guide.md explains every key.",
+  "_what_this_is": "Data only. Nothing in this file is ever run. Every command listed here is still checked by the read-only guard of the tool before it is sent.",
+
+  "SchemaVersion": 1,
+
+  "_Name": "The platform name: what VendorProfile of a device says. It must equal the file name without .json. Letters, digits, dot, underscore and hyphen. A name can be used once; it cannot be the name of a platform that comes with the tool.",
+  "Name": "Example.OS",
+  "DisplayName": "Example firewall",
+  "_Hint": "Shown when a platform is chosen: how to tell that a device is of this kind.",
+  "Hint": "Run 'show version'; the first line says Example OS",
+
+  "Defaults": {
+    "_CredentialSecretName": "The name the menu suggests for the saved login of a device of this platform.",
+    "CredentialSecretName": "Example-Cred",
+    "_Group": "The group of inventory.json the menu suggests for a new device of this platform (optional).",
+    "Group": "Firewalls",
+    "_LoginNote": "One sentence shown when the login is asked for: what the account must be able to do (optional).",
+    "LoginNote": "The account must be allowed to run \"show running-config\" on the device."
+  },
+
+  "Session": {
+    "_PromptPattern": "A regular expression for the prompt line. The group named host is the host name; the tool puts the real name of the device there once it knows it.",
+    "PromptPattern": "(?<host>[\\w.\\-]+)>",
+    "_ConfigModePromptPattern": "A prompt that means configuration mode. It is ADDED to the built-in alarm; it cannot replace it. When the tool sees such a prompt it closes the session and sends nothing more.",
+    "ConfigModePromptPattern": "[\\w.\\-]+#",
+    "_PagingCommand": "The command that switches paging off. It must be one the tool knows: 'terminal length 0' or 'set cli pager off'. Another one needs a new release of the tool.",
+    "PagingCommand": "terminal length 0",
+    "_ExitCommand": "exit or logout.",
+    "ExitCommand": "exit",
+    "_SamplePrompts": "Real prompts of the device. The file is refused if PromptPattern does not match each of them, or if one of them looks like configuration mode.",
+    "SamplePrompts": [ "fw01>" ],
+    "_SampleConfigPrompts": "Real configuration-mode prompts. The file is refused if the alarm does not go off for each of them.",
+    "SampleConfigPrompts": [ "fw01#" ]
+  },
+
+  "Backup": {
+    "RunningConfig": "show running-config",
+    "_StartupConfig": "Optional: the command for the saved configuration, when the device has one. Leave the key out when it has none.",
+    "_Complete": "How a complete configuration is recognised. Type LastLine: Value is its last line. Type BraceBlock: Value is its first line, and the block must be closed. Type SizeOnly: no such sign; only the size check against the stored copy applies.",
+    "Complete": { "Type": "LastLine", "Value": "end" },
+    "_RequiredLines": "Optional: patterns of lines a whole configuration always has. A capture without one of them is not stored.",
+    "RequiredLines": [ "^hostname\\s" ],
+    "_IgnoreInDiff": "Optional: patterns of lines that change by themselves (a time stamp) and should not count as a change.",
+    "IgnoreInDiff": [ "^! Generated at" ]
+  },
+
+  "_Reports": "The commands for the report items: Version, Inventory, Arp, Mac, Interfaces, Neighbors. Leave an item out when the device has no command for it.",
+  "Reports": {
+    "Version":   [ { "Command": "show version" } ],
+    "Neighbors": [ { "Command": "show lldp neighbors" } ]
+  },
+
+  "_CommandSets": "Named lists of commands for jobs of the type Device.CLI.ReadOnlyCommands (a job names the set with CommandSet). The sample jobs use Health and AuthDiscovery.",
+  "CommandSets": {
+    "Health": [ "show clock", "show version" ],
+    "AuthDiscovery": [ "show users" ]
+  },
+
+  "_AllowAnyShow": "false (the default): a job may send only the show commands this file lists. true is a BROAD PERMISSION: any command that starts with show may be sent. The menu shows it before you approve the file.",
+  "AllowAnyShow": false,
+
+  "_ExtraReadOnlyCommands": "Exact commands that do not start with show and that a job may send (for example 'display version'). No wildcards, no pipes. A command whose first word changes a device, leaves it or belongs to the session is refused whatever is listed here.",
+  "ExtraReadOnlyCommands": [],
+
+  "_Errors": "Patterns of the lines with which the device says that it rejected a command.",
+  "Errors": [ "^% Invalid" ],
+
+  "_Secrets": "Optional: patterns for lines that hold a secret, in addition to the built-in rules (which always apply). A group named val hides what it matches; without it, everything after the match is hidden.",
+  "Secrets": [],
+
+  "_ReportSummary": "None (the default) or Cisco (the report then reads version and uptime the Cisco way).",
+  "ReportSummary": "None",
+  "_Audit": "Which rules the saved-config check applies: None (the default), Cisco (the secret and weak-setting rules for IOS, IOS-XE and NX-OS syntax) or PanosFile (is a PAN-OS file whole and clean).",
+  "Audit": "None"
+}

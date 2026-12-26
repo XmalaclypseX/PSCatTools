@@ -5,7 +5,7 @@
 
 Read-only configuration backups for Cisco IOS, IOS-XE and NX-OS switches and Palo Alto Networks (PAN-OS) firewalls, in PowerShell.
 
-> **Status: early release.** The tool was developed and tested on Linux against simulated devices. On Windows (PowerShell 7.7) its author ran release 1.0.0: the setup, the menu, and backups and every sample job on three Cisco switches that use the `Cisco.IOS` profile and one standalone PAN-OS firewall. **Release 1.0.1 has been run against simulated devices only, not yet on Windows or on real hardware.** **Not tried on real hardware in any release: IOS-XE, NX-OS, Panorama-managed firewalls and HA pairs.** The [changelog](CHANGELOG.md) says exactly what was checked and what was not. Try it on a non-critical device first.
+> **Status: early release.** The tool was developed and tested on Linux against simulated devices. On Windows (PowerShell 7.7) its author ran release 1.0.0: the setup, the menu, and backups and every sample job on three Cisco switches that use the `Cisco.IOS` profile and one standalone PAN-OS firewall. **Releases 1.0.1 and 1.1.0 have been run against simulated devices only, not yet on Windows or on real hardware.** **Not tried on real hardware in any release: IOS-XE, NX-OS, Panorama-managed firewalls and HA pairs.** The [changelog](CHANGELOG.md) says exactly what was checked and what was not. Try it on a non-critical device first.
 
 Not affiliated with or endorsed by Cisco, or by the makers of any other configuration backup product.
 
@@ -94,6 +94,7 @@ If something does not work, press `D` in the menu. It checks the PC step by step
 |---|---|
 | [User guide](docs/user-guide.md) | The menu, everyday tasks, where the results are and what they mean, what to do when something goes wrong, and the administrator's chapter (setup in detail, nightly run, folder permissions, alerts). |
 | [Setup guide](docs/setup-guide.md) | Technical background: how the tool keeps itself read-only, design decisions, known limits, and how to restrict the switch login on the switches. |
+| [Platform files](docs/platform-guide.md) | How to add a device type with one JSON file: what a file can hold, what it can never do, how to test it without a device, and how it is approved. [Template](docs/platform-template.json). |
 | [Simulated switch](docs/simulated-switch.md) | A small SSH simulator for trying the tool without a real switch. |
 | [Changelog](CHANGELOG.md) | What changed in each version, what was checked before release, and what was not. |
 
@@ -101,7 +102,7 @@ If something does not work, press `D` in the menu. It checks the PC step by step
 
 | Folder | Contents |
 |---|---|
-| `src/` | The tool as you run it: the scripts, the shared module, the sample `settings.json`, `inventory.json` and `activities.json`, and `SHA256SUMS.txt`. |
+| `src/` | The tool as you run it: the scripts, the shared module, the folder `platforms` (one JSON file per device type), the sample `settings.json`, `inventory.json` and `activities.json`, and `SHA256SUMS.txt`. |
 | `docs/` | The guides listed above. |
 | `tests/` | Pester unit tests, the check script and the simulated switch. |
 | `.github/` | The workflow that runs the checks on every push, and the issue and pull request templates. |

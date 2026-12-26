@@ -20,6 +20,8 @@ New PC or new person? Follow the quick start in the [README](../README.md). Sect
 | `Get-PSCatToolsPrereqs.ps1` | Checks that this PC has everything the tool needs. It changes nothing. |
 | `Get-PSCatToolsConfigAudit.ps1` | Checks the configurations that are already saved: unsaved changes, secrets (flagged, never shown), weak settings, backup age, and a text search. It contacts no switch and changes nothing. Menu options `C` and `F` run it. |
 | `PSCatTools.Common.psm1` | Shared code that every script loads. Keep it in the same folder as the scripts. |
+| `platforms` (folder) | One JSON file per device type the tool comes with (Cisco IOS, IOS-XE, NX-OS, PAN-OS): prompts, commands, how a complete configuration is recognised. Keep the folder next to the scripts and do not put files of your own into it. See section 9.11. |
+| `Test-PSCatToolsPlatform.ps1` | For someone who adds a device type: checks a platform file and replays a saved session without contacting a device. See section 9.11. |
 | `Save-PSCatToolsVaultPassword.ps1`, `Register-PSCatToolsNightlyTask.ps1`, `Get-PSCatToolsNightlyTask.ps1` | For a nightly backup with nobody at the keyboard. See section 9.7. |
 | `Get-PSCatToolsBackupRootAcl.ps1`, `Protect-PSCatToolsBackupRoot.ps1` | Show, and restrict, who can read the backup folders. See section 9.6. |
 | `Setup-PSCatTools.ps1` | **Run this first on a new PC.** It checks the PowerShell modules the tool needs and offers to install them. See section 9.1. |
@@ -66,6 +68,7 @@ The menu first checks the settings, then shows the switches it knows about:
  [C] Check the saved configs: unsaved changes, secrets, weak settings (offline)
  [F] Find a text in the saved configs (offline)
  [X] Run one show command on the devices
+ [W] Platforms (device types): list them, look at a file of your own and approve it
  [Q] Quit
 ```
 
@@ -270,6 +273,8 @@ The tool also returns a number, called an **exit code**, that says whether the r
 
 | What you see | What to do |
 |---|---|
+| A device failed with `PlatformNotApproved` | Its device type comes from a platform file of your own that is not approved, or that was changed after it was approved. The device was not contacted; all other devices ran. In the menu choose `W`, read what the file can send, and type its name to approve it (section 9.11). |
+| A device failed with `PlatformInvalid` | Its platform file cannot be used as it is. In the menu choose `W` and the platform: the lines marked PROBLEM and REFUSED say why (section 9.11). |
 | It asks for the vault password every time | That is normal. |
 | `Host key trusted` shows `no` | Use `T` in the menu for that switch. |
 | `HOST KEY MISMATCH` | Stop. Do not retry. Tell the administrator. |
@@ -467,6 +472,29 @@ E-mail and webhook alerts (`Alerting` in `settings.json`) are switched off in th
 
 ### 9.10 Other notes
 
+**Pre-flight exit code 2.** `-ValidateOnly` ends with 2 when the read-only guard would refuse a command, and also when a device is on a platform file of your own that is not approved or not valid. Its last lines say which of the two it is.
+
 **PowerShell policy.** If this PC enforces a policy that puts PowerShell in Constrained Language mode, these scripts will probably not work unless the policy allows them.
 
 **More detail.** The [setup guide](setup-guide.md) explains how the tool keeps itself read-only, the design decisions and known limits, and how to restrict the switch login on the switches themselves. The [changelog](../CHANGELOG.md) says what was checked before each release, and what was not.
+
+### 9.11 Platform files: device types, and adding one
+
+What the tool knows about a device type is in one JSON file per type, its platform file: the prompt, the command that switches paging off, the commands for the backup and for each report item, how a complete configuration is recognised, and how the device says that it rejected a command. The four that come with the tool are in the folder `platforms` next to the scripts. A file holds data only; nothing in it is ever run, and the read-only guard still checks every line before it is sent.
+
+**Nothing changes for the devices you already have.** `VendorProfile`, `Profiles`, `ProfileOverrides` and `CommandsByVendor` keep their names and meaning. The sample jobs `CLI.Health` and `CLI.DeviceAuthDiscovery` now name a command set (`"CommandSet": "Health"`); the lists themselves moved into the platform files. A copy of `activities.json` from an earlier release, with `Commands` and `CommandsByVendor`, works as before.
+
+**A device type of your own** is one more file, in the folder `platforms.local` beside `settings.json`. [docs/platform-guide.md](platform-guide.md) says what a file can hold, and `docs/platform-template.json` is a commented start. In short:
+
+1. Copy the template to `platforms.local\<Name>.json` and fill it in.
+2. Check it without a device: `pwsh -NoProfile -File .\Test-PSCatToolsPlatform.ps1 -Path .\platforms.local\<Name>.json` (add `-SessionFile` to replay a saved session).
+3. Approve it: menu, `W`, choose the platform. The menu shows every command the file can make the tool send and any broad permission it asks for. Type the name of the platform to approve it.
+4. Add the device with `A` and choose the new platform.
+
+**The approval** is the SHA-256 hash of the file, stored under `ApprovedPlatforms` in `settings.json`. If the file changes, the approval ends: devices of that platform fail with `PlatformNotApproved` and are not contacted, and all other devices still run, so one edited file cannot stop a nightly backup. Approve the file again with `W` after you have read what changed.
+
+**What a file cannot do.** It cannot allow a command the guard blocks (`set`, `delete`, `configure`, `reload`, redirects, unsafe pipes), it cannot name a new paging command, it cannot switch the configuration-mode alarm off, and it cannot make the built-in secret rules hide less. For a file of your own, only the commands it lists can be sent unless it sets `AllowAnyShow` to `true`; the menu shows that as a broad permission before you approve.
+
+**Looking at the files without the menu** (offline; nothing is contacted or written): `pwsh -NoProfile -File .\Invoke-PSCatToolsReadOnly.ps1 -ListPlatforms`.
+
+**The saved-config check** (`C`) now goes by the platform each backup recorded in `last-backup.json`. A folder whose last backup was taken with an earlier release is judged from its text, as before, until its next backup.
