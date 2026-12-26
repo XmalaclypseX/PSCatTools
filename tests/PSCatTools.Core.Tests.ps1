@@ -414,7 +414,7 @@ Describe 'the gate refuses a clear argument in a show command' {
         @{ Command = 'show clear' }
     ) {
         foreach ($vendor in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS') {
-            $verdict = Test-ReadOnlyCommand -Command $Command -VendorProfile $vendor
+            $verdict = Test-ReadOnlyCommand -Command $Command -Rules (Get-PlatformGuardRule -Vendor $vendor)
             $verdict.Allowed | Should -BeFalse -Because $vendor
             $verdict.Rule | Should -BeExactly 'DeniedArgument'
         }
@@ -428,7 +428,7 @@ Describe 'the gate refuses a clear argument in a show command' {
         @{ Command = 'show logging | include c' }
         @{ Command = 'show crypto pki certificates' }
     ) {
-        (Test-ReadOnlyCommand -Command $Command -VendorProfile 'Cisco.IOSXE').Allowed | Should -BeTrue
+        (Test-ReadOnlyCommand -Command $Command -Rules (Get-PlatformGuardRule -Vendor 'Cisco.IOSXE')).Allowed | Should -BeTrue
     }
     It 'passes the tool''s own self-test, which holds these commands too' {
         @(Invoke-PolicySelfTest).Count | Should -Be 0
@@ -436,7 +436,7 @@ Describe 'the gate refuses a clear argument in a show command' {
     }
     It 'fails closed, within seconds, when a pattern from the settings cannot finish on a command' {
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
-        $verdict = Test-ReadOnlyCommand -Command ('show ' + ('a' * 40) + ' |') -VendorProfile 'Cisco.IOS' -ExtraBlockedPatterns @('^(\w+\s?)+$')
+        $verdict = Test-ReadOnlyCommand -Command ('show ' + ('a' * 40) + ' |') -Rules (Get-PlatformGuardRule -Vendor 'Cisco.IOS') -ExtraBlockedPatterns @('^(\w+\s?)+$')
         $watch.Stop()
         $verdict.Allowed | Should -BeFalse
         $verdict.Rule | Should -BeExactly 'AdditionalPatternError'

@@ -1137,7 +1137,21 @@ function Resolve-DeviceProfile {
         ReportSummary           = [string]$definition['ReportSummary']
         CommandSets             = $commandSets
         ExtraReadOnlyCommands   = $extraCommands
+        GuardRules              = (Get-PlatformGuardRule -Vendor $vendor)
     }
+}
+
+function Get-PlatformGuardRule {
+    # What the read-only guard is given for a device of this platform: the checked values of its platform file.
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param([Parameter(Mandatory = $true)][string]$Vendor)
+    $record = $null
+    foreach ($name in @($script:PlatformTable.Keys)) { if ([string]$name -ceq $Vendor) { $record = $script:PlatformTable[$name] } }
+    if (($null -eq $record) -or ($null -eq $record.Definition)) { return (New-GuardRule -Name $Vendor) }
+    $definition = $record.Definition
+    $listed = [string[]]@(Get-PSCatToolsPlatformCommand -Definition $definition | ForEach-Object { [string]$_.Command })
+    return (New-GuardRule -Name ([string]$record.Name) -PagingCommand ([string]$definition['Session']['PagingCommand']) -SupportsEnable ([bool]$definition['Session']['SupportsEnable']) -AllowAnyShow ([bool]$definition['AllowAnyShow']) -ListedCommands $listed -ExactCommands ([string[]]@($definition['ExtraReadOnlyCommands'])))
 }
 
 #endregion 05 Vendor profile engine
@@ -1180,6 +1194,52 @@ function Get-ReadOnlyPolicyData {
         # refused, because these parsers accept unique abbreviations. 'show clock' is one word and is not meant.
         DeniedShowKeywordPatterns  = @('(?:^|\s)c(?:l(?:e(?:a(?:r)?)?)?)?(?:\s|\z)')
         ExactAllowed            = @('^terminal length 0\z', '^exit\z', '^logout\z')
+        # The commands that switch paging off. This list is part of the tool: a platform file names one of them as its paging
+        # command and cannot add one. 'terminal length 0' is in ExactAllowed above. The commands below would be refused by the
+        # verb denylist ('set'), so each is an exception to it: allowed as exactly this text, case-sensitive, and only on a
+        # platform whose file names it as its paging command. Its text and why it is harmless:
+        PagingExceptions        = [ordered]@{
+            # an operational-mode command of PAN-OS that switches paging off for this CLI session; it does not touch the firewall's configuration
+            'set cli pager off' = 'Exact PAN-OS session command: paging off for this CLI session.'
+        }
+        # A platform file can list exact commands that do not start with 'show' (ExtraReadOnlyCommands). Such a command is never
+        # allowed when its first word is one of these: words that change a device, leave it, or belong to the session itself.
+        # This comes on top of the verb denylist above, which applies to every command.
+        DeniedExtraVerbPatterns = @(
+            '^en(?:a(?:b(?:l(?:e)?)?)?)?\z',
+            '^(?:commit|rollback|revert|load|save|restore|import|export|upload|download|upgrade|downgrade|update|patch|exec|execute)\z',
+            '^(?:restart|reset|start|stop|kill|halt|poweroff|wipe|zeroize|purge|unset|undo|add|remove|rm|mkdir|rmdir|mv|move|rename|edit|override|apply|activate|deactivate|push)\z',
+            '^(?:scp|sftp|tftp|ftp|ssh|telnet|rlogin|connect|ping|traceroute|tracert|test|send|mail|system|shell|sh|sudo|su|login|logout|exit|quit|end|terminal)\z',
+            '^(?:factory\S*|sync\S*)\z'
+        )
+    }
+}
+
+function New-GuardRule {
+    # Pure. What the read-only guard needs to know about the platform of a device. The values come from the platform file,
+    # after its form was checked; nothing here can switch a check of the guard off.
+    #   PagingCommand    the command the platform file names for switching paging off
+    #   SupportsEnable   'enable' may be typed where the settings allow it (only a platform that comes with the tool has this)
+    #   AllowAnyShow     every literal show command may be sent; otherwise only the show commands in ListedCommands
+    #   ListedCommands   every command the platform file lists, as exact text
+    #   ExactCommands    the commands the file lists that do not start with 'show' (ExtraReadOnlyCommands), as exact text
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory = $true)][string]$Name,
+        [AllowEmptyString()][string]$PagingCommand = '',
+        [bool]$SupportsEnable = $false,
+        [bool]$AllowAnyShow = $false,
+        [AllowNull()][AllowEmptyCollection()][string[]]$ListedCommands = @(),
+        [AllowNull()][AllowEmptyCollection()][string[]]$ExactCommands = @()
+    )
+    return [pscustomobject]@{
+        Name           = $Name
+        PagingCommand  = $PagingCommand
+        SupportsEnable = $SupportsEnable
+        AllowAnyShow   = $AllowAnyShow
+        ListedCommands = [string[]]@(@($ListedCommands) | Where-Object { -not [string]::IsNullOrEmpty($_) })
+        ExactCommands  = [string[]]@(@($ExactCommands) | Where-Object { -not [string]::IsNullOrEmpty($_) })
     }
 }
 
@@ -1261,13 +1321,28 @@ function Test-ReadOnlyCommand {
     [OutputType([pscustomobject])]
     param(
         [AllowNull()][AllowEmptyString()][string]$Command,
-        [Parameter(Mandatory = $true)][ValidateSet('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')][string]$VendorProfile,
+        # What the platform of the device adds (New-GuardRule). Anything that is missing counts as "not asked for".
+        [Parameter(Mandatory = $true)][AllowNull()]$Rules,
         [bool]$AllowEnable = $false,
         [AllowNull()][string[]]$ExtraBlockedPatterns = @()
     )
     $options = [System.Text.RegularExpressions.RegexOptions]::IgnoreCase -bor [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
     $policy = Get-ReadOnlyPolicyData
     $text = if ($null -eq $Command) { '' } else { $Command }
+    $ruleName = ''
+    $rulePaging = ''
+    $ruleEnable = $false
+    $ruleAnyShow = $false
+    $ruleListed = [string[]]@()
+    $ruleExact = [string[]]@()
+    if ($null -ne $Rules) {
+        if ($null -ne $Rules.PSObject.Properties['Name']) { $ruleName = [string]$Rules.Name }
+        if ($null -ne $Rules.PSObject.Properties['PagingCommand']) { $rulePaging = [string]$Rules.PagingCommand }
+        if ($null -ne $Rules.PSObject.Properties['SupportsEnable']) { $ruleEnable = ($Rules.SupportsEnable -is [bool]) -and $Rules.SupportsEnable }
+        if ($null -ne $Rules.PSObject.Properties['AllowAnyShow']) { $ruleAnyShow = ($Rules.AllowAnyShow -is [bool]) -and $Rules.AllowAnyShow }
+        if ($null -ne $Rules.PSObject.Properties['ListedCommands']) { $ruleListed = [string[]]@(@($Rules.ListedCommands) | ForEach-Object { [string]$_ }) }
+        if ($null -ne $Rules.PSObject.Properties['ExactCommands']) { $ruleExact = [string[]]@(@($Rules.ExactCommands) | ForEach-Object { [string]$_ }) }
+    }
 
     if ($text.Length -eq 0) { return (New-PolicyVerdict -Allowed $false -Rule 'EmptyCommand' -Reason 'Command is empty.' -Command $text) }
     if ($text.Length -gt [int]$policy.MaxCommandLength) {
@@ -1309,11 +1384,13 @@ function Test-ReadOnlyCommand {
         if ($hit) { return (New-PolicyVerdict -Allowed $false -Rule 'AdditionalBlockedPattern' -Reason "Matches settings Security.AdditionalBlockedCommandPatterns entry '$extra'." -Command $text) }
     }
 
-    # PAN-OS only, exact and case-sensitive: the one 'set' the tool may type. 'set cli pager off' is an operational-mode command
-    # that switches paging off for this CLI session; it does not touch the firewall's configuration. Every other 'set ...' stays
-    # refused by the verb denylist below, on every platform.
-    if (($VendorProfile -ceq 'PaloAlto.PANOS') -and ($text -ceq 'set cli pager off')) {
-        return (New-PolicyVerdict -Allowed $true -Rule 'Allow:set cli pager off' -Reason 'Exact PAN-OS session command: paging off for this CLI session.' -Command $text)
+    # The paging commands that are exceptions to the verb denylist below (PAN-OS: 'set cli pager off', the one 'set' the tool
+    # may type). Exact and case-sensitive, from the list in this script, and only on a platform whose file names that command
+    # as its paging command. Every other 'set ...' stays refused by the denylist, on every platform.
+    foreach ($pagingText in @($policy.PagingExceptions.Keys)) {
+        if (($text -ceq [string]$pagingText) -and ($rulePaging -ceq [string]$pagingText)) {
+            return (New-PolicyVerdict -Allowed $true -Rule "Allow:$pagingText" -Reason ([string]$policy.PagingExceptions[$pagingText]) -Command $text)
+        }
     }
 
     $split = Split-CommandPipe -Command $text
@@ -1359,6 +1436,11 @@ function Test-ReadOnlyCommand {
                 return (New-PolicyVerdict -Allowed $false -Rule 'PipeModifierNotAllowed' -Reason "Pipe modifier '$modifier' is not in the full-word allowlist ($(@($policy.AllowedPipeModifiers) -join ', ')). An alternation inside a pattern must be wrapped in parentheses, e.g. include (up|down)." -Command $text)
             }
         }
+        # A platform file that does not ask for every show command (AllowAnyShow) gets the show commands it lists, as exact
+        # text, and no other: on a platform the tool does not know, 'show' is not assumed to be harmless.
+        if ((-not $ruleAnyShow) -and ($ruleListed -cnotcontains $text)) {
+            return (New-PolicyVerdict -Allowed $false -Rule 'NotListedForPlatform' -Reason "The platform file of '$ruleName' does not list this command, and it does not allow every show command (AllowAnyShow). On that platform only the commands the file lists are sent, as exact text." -Command $text)
+        }
         return (New-PolicyVerdict -Allowed $true -Rule 'Allow:Show' -Reason 'Literal show command with allowlisted pipe modifiers only.' -Command $text)
     }
     if ($segments.Count -gt 1) {
@@ -1369,8 +1451,19 @@ function Test-ReadOnlyCommand {
             return (New-PolicyVerdict -Allowed $true -Rule "Allow:$($text.ToLowerInvariant())" -Reason 'Exact session-control command.' -Command $text)
         }
     }
-    if ($AllowEnable -and ($VendorProfile -in @('Cisco.IOS', 'Cisco.IOSXE')) -and [regex]::IsMatch($text, '^enable\z', $options)) {
+    if ($AllowEnable -and $ruleEnable -and [regex]::IsMatch($text, '^enable\z', $options)) {
         return (New-PolicyVerdict -Allowed $true -Rule 'Allow:enable' -Reason 'enable permitted for this IOS/IOS-XE device (settings Security.AllowEnableForReadOnlyBackup).' -Command $text)
+    }
+    # An exact command that the platform file lists (ExtraReadOnlyCommands). It got this far, so no blocking rule above fired;
+    # it is refused all the same when its first word changes a device, leaves it or belongs to the session.
+    if ($ruleExact -ccontains $text) {
+        $extraVerb = [regex]::Match($text, '^\S+').Value
+        foreach ($pattern in @($policy.DeniedExtraVerbPatterns)) {
+            if ([regex]::IsMatch($extraVerb, $pattern, $options)) {
+                return (New-PolicyVerdict -Allowed $false -Rule 'DeniedExtraVerb' -Reason "The platform file of '$ruleName' lists this command, but its first word '$extraVerb' is one the tool never sends as an extra command (it changes a device, leaves it, or belongs to the session)." -Command $text)
+            }
+        }
+        return (New-PolicyVerdict -Allowed $true -Rule 'Allow:Platform' -Reason "Exact command listed by the platform file of '$ruleName' (ExtraReadOnlyCommands)." -Command $text)
     }
     return (New-PolicyVerdict -Allowed $false -Rule 'NotInAllowlist' -Reason 'Not a literal show command and not an exact allowlisted session command (default deny).' -Command $text)
 }
@@ -1426,39 +1519,48 @@ function Get-PolicySelfTestCorpus {
 
 function Invoke-PolicySelfTest {
     # Returns an array of failure descriptions; empty = pass. Main refuses to run when this is non-empty.
+    # It runs before any file is read, so the rules it tests with are written down here: the four kinds of platform the
+    # tool comes with (a test compares them with the platform files), one platform that only gets the commands it lists,
+    # and one whose file lists commands that must stay refused whatever a file says.
     [CmdletBinding()]
     [OutputType([string[]])]
     param()
     $failures = [System.Collections.Generic.List[string]]::new()
     $corpus = Get-PolicySelfTestCorpus
-    foreach ($vendor in @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')) {
+    $rules = [ordered]@{
+        'Cisco.IOS'      = New-GuardRule -Name 'Cisco.IOS' -PagingCommand 'terminal length 0' -SupportsEnable $true -AllowAnyShow $true
+        'Cisco.IOSXE'    = New-GuardRule -Name 'Cisco.IOSXE' -PagingCommand 'terminal length 0' -SupportsEnable $true -AllowAnyShow $true
+        'Cisco.NXOS'     = New-GuardRule -Name 'Cisco.NXOS' -PagingCommand 'terminal length 0' -AllowAnyShow $true
+        'PaloAlto.PANOS' = New-GuardRule -Name 'PaloAlto.PANOS' -PagingCommand 'set cli pager off' -AllowAnyShow $true
+    }
+    foreach ($vendor in @($rules.Keys)) {
         foreach ($command in @($corpus.MustBlock)) {
-            $verdict = Test-ReadOnlyCommand -Command $command -VendorProfile $vendor -AllowEnable $true
+            $verdict = Test-ReadOnlyCommand -Command $command -Rules $rules[$vendor] -AllowEnable $true
             if ($verdict.Allowed) { $failures.Add("[$vendor] must-block command was ALLOWED: '$command' (rule $($verdict.Rule))") }
         }
         foreach ($command in @($corpus.MustAllow)) {
-            $verdict = Test-ReadOnlyCommand -Command $command -VendorProfile $vendor -AllowEnable $false
+            $verdict = Test-ReadOnlyCommand -Command $command -Rules $rules[$vendor] -AllowEnable $false
             if (-not $verdict.Allowed) { $failures.Add("[$vendor] must-allow command was BLOCKED: '$command' (rule $($verdict.Rule): $($verdict.Reason))") }
         }
-        $extra = Test-ReadOnlyCommand -Command 'show version' -VendorProfile $vendor -ExtraBlockedPatterns @('version')
+        $extra = Test-ReadOnlyCommand -Command 'show version' -Rules $rules[$vendor] -ExtraBlockedPatterns @('version')
         if ($extra.Allowed) { $failures.Add("[$vendor] AdditionalBlockedCommandPatterns did not block 'show version'.") }
-        $badExtra = Test-ReadOnlyCommand -Command 'show version' -VendorProfile $vendor -ExtraBlockedPatterns @('([')
+        $badExtra = Test-ReadOnlyCommand -Command 'show version' -Rules $rules[$vendor] -ExtraBlockedPatterns @('([')
         if ($badExtra.Allowed) { $failures.Add("[$vendor] an invalid additional pattern did not fail closed.") }
     }
     foreach ($vendor in @('Cisco.IOS', 'Cisco.IOSXE')) {
-        if (-not (Test-ReadOnlyCommand -Command 'enable' -VendorProfile $vendor -AllowEnable $true).Allowed) { $failures.Add("[$vendor] 'enable' should be allowed when AllowEnable is true.") }
-        if ((Test-ReadOnlyCommand -Command 'enable' -VendorProfile $vendor -AllowEnable $false).Allowed) { $failures.Add("[$vendor] 'enable' must be blocked when AllowEnable is false.") }
+        if (-not (Test-ReadOnlyCommand -Command 'enable' -Rules $rules[$vendor] -AllowEnable $true).Allowed) { $failures.Add("[$vendor] 'enable' should be allowed when AllowEnable is true.") }
+        if ((Test-ReadOnlyCommand -Command 'enable' -Rules $rules[$vendor] -AllowEnable $false).Allowed) { $failures.Add("[$vendor] 'enable' must be blocked when AllowEnable is false.") }
     }
-    if ((Test-ReadOnlyCommand -Command 'enable' -VendorProfile 'Cisco.NXOS' -AllowEnable $true).Allowed) { $failures.Add("[Cisco.NXOS] 'enable' must always be blocked.") }
-    if ((Test-ReadOnlyCommand -Command 'enable' -VendorProfile 'PaloAlto.PANOS' -AllowEnable $true).Allowed) { $failures.Add("[PaloAlto.PANOS] 'enable' must always be blocked.") }
+    if ((Test-ReadOnlyCommand -Command 'enable' -Rules $rules['Cisco.NXOS'] -AllowEnable $true).Allowed) { $failures.Add("[Cisco.NXOS] 'enable' must always be blocked.") }
+    if ((Test-ReadOnlyCommand -Command 'enable' -Rules $rules['PaloAlto.PANOS'] -AllowEnable $true).Allowed) { $failures.Add("[PaloAlto.PANOS] 'enable' must always be blocked.") }
     # PAN-OS: exactly one 'set' is allowed, on that platform alone; everything that changes or leaves the firewall is refused.
-    $pagerOff = Test-ReadOnlyCommand -Command 'set cli pager off' -VendorProfile 'PaloAlto.PANOS'
+    $pagerOff = Test-ReadOnlyCommand -Command 'set cli pager off' -Rules $rules['PaloAlto.PANOS']
     if ((-not $pagerOff.Allowed) -or ($pagerOff.Rule -cne 'Allow:set cli pager off')) { $failures.Add("[PaloAlto.PANOS] 'set cli pager off' should be allowed by its own rule.") }
     foreach ($vendor in @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS')) {
-        if ((Test-ReadOnlyCommand -Command 'set cli pager off' -VendorProfile $vendor).Allowed) { $failures.Add("[$vendor] 'set cli pager off' must be blocked.") }
+        if ((Test-ReadOnlyCommand -Command 'set cli pager off' -Rules $rules[$vendor]).Allowed) { $failures.Add("[$vendor] 'set cli pager off' must be blocked.") }
     }
     foreach ($command in @('show config running', 'show system info', 'show arp all', 'exit')) {
-        if (-not (Test-ReadOnlyCommand -Command $command -VendorProfile 'PaloAlto.PANOS').Allowed) { $failures.Add("[PaloAlto.PANOS] must-allow command was BLOCKED: '$command'") }
+        if (-not (Test-ReadOnlyCommand -Command $command -Rules $rules['PaloAlto.PANOS']).Allowed) { $failures.Add("[PaloAlto.PANOS] must-allow command was BLOCKED: '$command'") }
     }
     foreach ($command in @(
             'set cli pager on', 'Set cli pager off', 'SET CLI PAGER OFF', 'set  cli pager off', 'set cli pager off ', ' set cli pager off', 'set cli pager off | match x',
@@ -1466,9 +1568,56 @@ function Invoke-PolicySelfTest {
             'request restart system', 'request system private-data-reset', 'delete config saved x', 'load config from x', 'save config to x', 'revert config',
             'scp export configuration from running-config.xml to u@h:x', 'tftp export configuration from running-config.xml to h', 'debug software restart process management-server',
             'clear session all', 'test security-policy-match from a to b', 'ssh host h', 'ping host h', 'less mp-log x', 'tail follow yes mp-log x', 'grep pattern x', 'run x', 'edit x', 'rename x', 'move x', 'copy x', 'override x')) {
-        $verdict = Test-ReadOnlyCommand -Command $command -VendorProfile 'PaloAlto.PANOS' -AllowEnable $true
+        $verdict = Test-ReadOnlyCommand -Command $command -Rules $rules['PaloAlto.PANOS'] -AllowEnable $true
         if ($verdict.Allowed) { $failures.Add("[PaloAlto.PANOS] must-block command was ALLOWED: '$command' (rule $($verdict.Rule))") }
     }
+
+    # Without rules of a platform, nothing but the session commands and no show command passes.
+    foreach ($none in @($null, [pscustomobject]@{ Name = 'x' })) {
+        if ((Test-ReadOnlyCommand -Command 'show version' -Rules $none).Allowed) { $failures.Add("[no rules] 'show version' was ALLOWED without the rules of a platform.") }
+        if ((Test-ReadOnlyCommand -Command 'set cli pager off' -Rules $none).Allowed) { $failures.Add("[no rules] 'set cli pager off' was ALLOWED without the rules of a platform.") }
+        if ((Test-ReadOnlyCommand -Command 'enable' -Rules $none -AllowEnable $true).Allowed) { $failures.Add("[no rules] 'enable' was ALLOWED without the rules of a platform.") }
+    }
+
+    # A platform that only gets the commands its file lists: exact text, nothing near it.
+    $listedOnly = New-GuardRule -Name 'SelfTest.Listed' -PagingCommand 'terminal length 0' -ListedCommands @('terminal length 0', 'show version', 'show running-config | include ^hostname', 'get system status', 'exit') -ExactCommands @('get system status')
+    foreach ($command in @('terminal length 0', 'show version', 'show running-config | include ^hostname', 'get system status', 'exit')) {
+        $verdict = Test-ReadOnlyCommand -Command $command -Rules $listedOnly
+        if (-not $verdict.Allowed) { $failures.Add("[SelfTest.Listed] a listed command was BLOCKED: '$command' (rule $($verdict.Rule))") }
+    }
+    foreach ($command in @($corpus.MustBlock) + @(
+            'show inventory', 'show version | include x', 'SHOW VERSION', 'show  version', 'show version detail', 'show running-config', 'show running-config | include ^hostnam',
+            'Get system status', 'GET SYSTEM STATUS', 'get system status ', ' get system status', 'get  system status', 'get system status | include x', 'get system', 'get system status now',
+            'get system performance status', 'enable', 'set cli pager off')) {
+        $verdict = Test-ReadOnlyCommand -Command $command -Rules $listedOnly -AllowEnable $true
+        if ($verdict.Allowed) { $failures.Add("[SelfTest.Listed] a command the file does not list was ALLOWED: '$command' (rule $($verdict.Rule))") }
+    }
+    $notListed = Test-ReadOnlyCommand -Command 'show inventory' -Rules $listedOnly
+    if ($notListed.Rule -cne 'NotListedForPlatform') { $failures.Add("[SelfTest.Listed] 'show inventory' should be refused by the rule NotListedForPlatform, not by $($notListed.Rule).") }
+
+    # A file that lists what must never be sent: every one stays refused, whatever the file says.
+    $refused = @(
+        'configure terminal', 'conf t', 'set deviceconfig system hostname x', 'set cli pager on', 'reload', 'delete flash:x', 'copy running-config tftp:', 'write memory',
+        'request restart system', 'debug all', 'no shutdown', 'clear counters', 'erase startup-config', 'install add file x', 'show running-config | redirect flash:x',
+        'show version | tee flash:x', 'show version; reload', 'show version > flash:x', 'show logging process btman to-file bootflash:x', 'show interfaces counters clear',
+        'show running-config | include (a|redirect flash:x)', 'enable', 'en', 'commit', 'commit force', 'load config from x', 'save config to x', 'revert config', 'execute reboot', 'exec reboot',
+        'restore config', 'reset all', 'restart system', 'upgrade system', 'import key', 'export configuration', 'scp x', 'tftp x', 'ssh 192.0.2.1', 'telnet 192.0.2.1', 'ping 192.0.2.1',
+        'traceroute 192.0.2.1', 'test policy-match', 'edit x', 'rename x', 'move x', 'override x', 'unset x', 'undo x', 'factoryreset', 'exit', 'logout', 'quit', 'end', 'terminal monitor',
+        'shell', 'sudo x', 'get system status | grep x', "get system status`nreload", 'get system status '
+    )
+    $lists = New-GuardRule -Name 'SelfTest.Refused' -PagingCommand 'set cli pager on' -AllowAnyShow $true -ListedCommands $refused -ExactCommands $refused
+    foreach ($command in $refused) {
+        $verdict = Test-ReadOnlyCommand -Command $command -Rules $lists -AllowEnable $false
+        # 'exit' and 'logout' are session commands of the tool itself; a file gains nothing by listing them
+        if ($verdict.Allowed -and ($verdict.Rule -cnotin @('Allow:exit', 'Allow:logout'))) { $failures.Add("[SelfTest.Refused] a command that must never be sent was ALLOWED because a file lists it: '$command' (rule $($verdict.Rule))") }
+    }
+    foreach ($command in @('exit', 'logout')) {
+        $verdict = Test-ReadOnlyCommand -Command $command -Rules (New-GuardRule -Name 'SelfTest.Session' -ExactCommands @($command)) -AllowEnable $false
+        if ($verdict.Rule -cne "Allow:$command") { $failures.Add("[SelfTest.Session] '$command' should be allowed by its session rule only, not by $($verdict.Rule).") }
+    }
+    if ((Test-ReadOnlyCommand -Command 'set cli pager off' -Rules $lists).Allowed) { $failures.Add("[SelfTest.Refused] 'set cli pager off' was ALLOWED on a platform whose paging command is another one.") }
+    $ownExtra = Test-ReadOnlyCommand -Command 'get system status' -Rules (New-GuardRule -Name 'SelfTest.Extra' -ExactCommands @('get system status'))
+    if ((-not $ownExtra.Allowed) -or ($ownExtra.Rule -cne 'Allow:Platform')) { $failures.Add("[SelfTest.Extra] an exact extra command should be allowed by the rule Allow:Platform, got $($ownExtra.Rule).") }
     return $failures.ToArray()
 }
 
@@ -1589,8 +1738,9 @@ function Get-PreflightRow {
     $rows = [System.Collections.Generic.List[object]]::new()
     $add = {
         param($Scope, $Item)
-        $verdict = Test-ReadOnlyCommand -Command $Item.Command -VendorProfile $Device.VendorProfile -AllowEnable $Profile.AllowEnable -ExtraBlockedPatterns $Profile.ExtraBlockedPatterns
-        if ($verdict.Allowed -and ($Item.Role -eq 'Cli') -and (-not [regex]::IsMatch([string]$Item.Command, '^show\s', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))) {
+        $verdict = Test-ReadOnlyCommand -Command $Item.Command -Rules $Profile.GuardRules -AllowEnable $Profile.AllowEnable -ExtraBlockedPatterns $Profile.ExtraBlockedPatterns
+        # A job command is a literal show command, or exactly one of the extra commands of the platform file (rule Allow:Platform).
+        if ($verdict.Allowed -and ($Item.Role -eq 'Cli') -and ([string]$verdict.Rule -cne 'Allow:Platform') -and (-not [regex]::IsMatch([string]$Item.Command, '^show\s', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))) {
             $verdict = New-PolicyVerdict -Allowed $false -Rule 'CliShowOnly' -Reason 'Device.CLI.ReadOnlyCommands accepts literal show commands only (exit/logout/terminal are session-control commands issued by the tool itself).' -Command ([string]$Item.Command)
         }
         $rows.Add([pscustomobject]@{
@@ -1739,7 +1889,7 @@ function Send-ShellLine {
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Command,
         [AllowEmptyString()][string]$ActivityName = ''
     )
-    $verdict = Test-ReadOnlyCommand -Command $Command -VendorProfile $Ctx.Device.VendorProfile -AllowEnable $Ctx.Profile.AllowEnable -ExtraBlockedPatterns $Ctx.Profile.ExtraBlockedPatterns
+    $verdict = Test-ReadOnlyCommand -Command $Command -Rules $Ctx.Profile.GuardRules -AllowEnable $Ctx.Profile.AllowEnable -ExtraBlockedPatterns $Ctx.Profile.ExtraBlockedPatterns
     $Ctx.LastRule = [string]$verdict.Rule
     if (-not $verdict.Allowed) {
         Add-LogEntry -Buffer $Ctx.Log -Level 'ERROR' -EventName 'PolicyBlock' -Message "Blocked before transmit ($($verdict.Rule)): $($verdict.Reason)" -DeviceName $Ctx.Device.Name -ActivityName $ActivityName -Data @{ command = $Command; rule = $verdict.Rule }
@@ -2055,7 +2205,7 @@ function Open-DeviceSession {
             $enableCommand = [string]$Ctx.Profile.EnableCommand
             $passwordOrPrompt = [regex]::new('(?im)(?:password:\s*\z|' + $hostPromptBody + ')', $noOption, $patternLimit)
             # The configured enable command is validated BEFORE anything is typed: it must be exactly the gate's 'Allow:enable' rule.
-            $enableVerdict = Test-ReadOnlyCommand -Command $enableCommand -VendorProfile $Ctx.Device.VendorProfile -AllowEnable $Ctx.Profile.AllowEnable -ExtraBlockedPatterns $Ctx.Profile.ExtraBlockedPatterns
+            $enableVerdict = Test-ReadOnlyCommand -Command $enableCommand -Rules $Ctx.Profile.GuardRules -AllowEnable $Ctx.Profile.AllowEnable -ExtraBlockedPatterns $Ctx.Profile.ExtraBlockedPatterns
             if ((-not $enableVerdict.Allowed) -or ($enableVerdict.Rule -cne 'Allow:enable')) {
                 throw (New-PolicyException -Kind 'PolicyBlock' -Message "BlockedByReadOnlyPolicy [EnableCommand]: the configured enable command '$enableCommand' is not the literal 'enable'; nothing was sent." -Command $enableCommand -Rule 'EnableCommand')
             }
@@ -3183,8 +3333,8 @@ function Invoke-CliActivity {
     [void]$builder.Append("Device: $($Ctx.Device.Name) ($($Ctx.Device.Address)) | Profile: $($Ctx.Device.VendorProfile) | Activity: $($Activity.Name) | Collected (UTC): $FileStamp`n`n")
     foreach ($entry in @($Plan.Commands)) {
         try {
-            # Role 'Cli' accepts literal show commands only (defence in depth on top of the gate).
-            if (-not [regex]::IsMatch([string]$entry.Command, '^show\s', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+            # Role 'Cli' accepts literal show commands, and the exact extra commands of the platform file, only (defence in depth on top of the gate).
+            if ((-not [regex]::IsMatch([string]$entry.Command, '^show\s', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) -and (@($Ctx.Profile.ExtraReadOnlyCommands) -cnotcontains [string]$entry.Command)) {
                 throw (New-PolicyException -Kind 'PolicyBlock' -Message "BlockedByReadOnlyPolicy [CliShowOnly]: '$($entry.Command)' is not a literal show command." -Command ([string]$entry.Command) -Rule 'CliShowOnly')
             }
             $captured = Invoke-DeviceCommand -Ctx $Ctx -Command $entry.Command -TimeoutSeconds $TimeoutSeconds -ActivityName $Activity.Name

@@ -498,3 +498,136 @@ Describe 'what the platform file decides in a session' {
         $text | Should -Not -Match 'isPanos'
     }
 }
+
+Describe 'the read-only guard and the rules of a platform' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'PSCatTools.TestDevice.ps1')
+        function Add-ExamplePlatform {
+            # The example of the design plan as a platform of your own, taken as approved: read from a file in the test drive
+            # and put into the tool's table of platforms. The change is a script block that gets the definition first.
+            param([scriptblock]$Change = { })
+            $definition = New-ExampleDefinition
+            $definition['CommandSets'] = [ordered]@{ Health = @('show clock', 'show version') }
+            $definition['ExtraReadOnlyCommands'] = @('get system status')
+            & $Change $definition
+            $folder = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory($folder)
+            $record = Read-PSCatToolsPlatformFile -Path (Write-PlatformFile -Folder $folder -Definition $definition) -Source 'Local'
+            $record.Problems | Should -BeNullOrEmpty
+            $record.State = 'Approved'
+            $record.Usable = $true
+            $script:PlatformTable['Example.OS'] = $record
+            return $record
+        }
+        $script:Harmful = @(
+            'configure terminal', 'conf t', 'write memory', 'copy running-config startup-config', 'reload', 'delete flash:x', 'erase startup-config', 'no shutdown', 'shutdown',
+            'clear counters', 'debug all', 'set x y', 'install add file x', 'request restart system', 'tclsh', 'bash', 'archive config', 'license install x', 'format flash:',
+            'commit', 'load config from x', 'save config to x', 'execute reboot', 'restore x', 'reset x', 'upgrade x', 'scp x', 'tftp x', 'ssh 192.0.2.1', 'telnet 192.0.2.1',
+            'ping 192.0.2.1', 'edit x', 'rename x', 'move x', 'enable', 'terminal monitor', 'quit', 'end'
+        )
+    }
+    AfterAll { Initialize-PlatformTable -ToolRoot $script:TestSourceRoot }
+
+    It 'gives the guard the same rules for the four shipped platforms as its self-test has written down' {
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:TestSourceRoot 'Invoke-PSCatToolsReadOnly.ps1'))
+        foreach ($row in @(
+                @{ Name = 'Cisco.IOS'; Paging = 'terminal length 0'; Enable = $true }, @{ Name = 'Cisco.IOSXE'; Paging = 'terminal length 0'; Enable = $true }
+                @{ Name = 'Cisco.NXOS'; Paging = 'terminal length 0'; Enable = $false }, @{ Name = 'PaloAlto.PANOS'; Paging = 'set cli pager off'; Enable = $false })) {
+            $rule = Get-PlatformGuardRule -Vendor $row.Name
+            $rule.PagingCommand | Should -BeExactly $row.Paging
+            $rule.SupportsEnable | Should -Be $row.Enable
+            $rule.AllowAnyShow | Should -BeTrue
+            @($rule.ExactCommands).Count | Should -Be 0
+            $line = "'{0}'{1}= New-GuardRule -Name '{0}' -PagingCommand '{2}'{3} -AllowAnyShow `$true" -f $row.Name, '\s+', $row.Paging, $(if ($row.Enable) { ' -SupportsEnable $true' } else { '' })
+            $text | Should -Match ([regex]::Escape($line).Replace('\\s\+', '\s+')) -Because $row.Name
+        }
+    }
+    It 'passes the self-test, and the script names no platform outside the rule table of that self-test' {
+        @(Invoke-PolicySelfTest).Count | Should -Be 0
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:TestSourceRoot 'Invoke-PSCatToolsReadOnly.ps1'))
+        $text | Should -Not -Match "VendorProfile -c(?:eq|ne) '"
+        $text | Should -Not -Match 'ValidateSet\(''Cisco'
+        $text | Should -Not -Match '\$VendorProfile'
+        $selfTest = [regex]::Match($text, '(?s)function Invoke-PolicySelfTest \{.*?\n\}\r?\n').Value
+        $selfTest.Length | Should -BeGreaterThan 1000
+        $text.Replace($selfTest, '') | Should -Not -Match "'(?:Cisco\.(?:IOS|IOSXE|NXOS)|PaloAlto\.PANOS)'"
+    }
+    It 'sends only the commands the file lists to a platform that does not ask for every show command' {
+        [void](Add-ExamplePlatform)
+        $rule = Get-PlatformGuardRule -Vendor 'Example.OS'
+        $rule.AllowAnyShow | Should -BeFalse
+        foreach ($command in 'terminal length 0', 'show running-config', 'show version', 'show lldp neighbors', 'show clock', 'get system status', 'exit') {
+            (Test-ReadOnlyCommand -Command $command -Rules $rule).Allowed | Should -BeTrue -Because $command
+        }
+        (Test-ReadOnlyCommand -Command 'get system status' -Rules $rule).Rule | Should -BeExactly 'Allow:Platform'
+        foreach ($command in 'show inventory', 'show running-config | include x', 'show version detail', 'SHOW VERSION', 'show  version', 'show startup-config') {
+            $verdict = Test-ReadOnlyCommand -Command $command -Rules $rule
+            $verdict.Allowed | Should -BeFalse -Because $command
+            $verdict.Rule | Should -BeExactly 'NotListedForPlatform' -Because $command
+            $verdict.Reason | Should -Match "platform file of 'Example\.OS' does not list this command"
+        }
+        foreach ($command in 'Get system status', 'get system status ', 'get system', 'get system status now', 'get system status | include x', 'get system performance status', 'display version') {
+            (Test-ReadOnlyCommand -Command $command -Rules $rule).Allowed | Should -BeFalse -Because $command
+        }
+    }
+    It 'sends every show command to a platform whose file asks for that, and still nothing else' {
+        [void](Add-ExamplePlatform -Change { param($d) $d['AllowAnyShow'] = $true })
+        $rule = Get-PlatformGuardRule -Vendor 'Example.OS'
+        (Test-ReadOnlyCommand -Command 'show inventory' -Rules $rule).Allowed | Should -BeTrue
+        (Test-ReadOnlyCommand -Command 'show running-config | include x' -Rules $rule).Allowed | Should -BeTrue
+        foreach ($command in $Harmful + @('show running-config | redirect flash:x', 'show version; reload', 'display version', 'get system')) { (Test-ReadOnlyCommand -Command $command -Rules $rule -AllowEnable $true).Allowed | Should -BeFalse -Because $command }
+    }
+    It 'refuses every harmful command also when a file lists it as an extra command and as a listed command' {
+        $commands = @($Harmful + @('show running-config | redirect flash:x', 'show version | tee flash:x', 'show version; reload', 'show version > flash:x', 'show interfaces counters clear',
+                'show logging process btman to-file bootflash:x', 'show running-config | include (a|redirect flash:x)', 'show version | vsh', 'set cli pager off', 'set cli pager on',
+                'get system status | grep x', 'exec x', 'factoryreset', 'factory-reset now', 'sync config', 'sudo x', 'shell'))
+        $commands.Count | Should -BeGreaterThan 50
+        foreach ($command in $commands) {
+            foreach ($anyShow in $false, $true) {
+                $rule = New-GuardRule -Name 'Hostile.OS' -PagingCommand 'terminal length 0' -AllowAnyShow $anyShow -ListedCommands @($command) -ExactCommands @($command)
+                (Test-ReadOnlyCommand -Command $command -Rules $rule -AllowEnable $false).Allowed | Should -BeFalse -Because "$command (AllowAnyShow $anyShow)"
+            }
+        }
+    }
+    It 'allows a paging command that is an exception to the block list only as the paging command of that very platform' {
+        (Test-ReadOnlyCommand -Command 'set cli pager off' -Rules (New-GuardRule -Name 'A' -PagingCommand 'set cli pager off')).Allowed | Should -BeTrue
+        (Test-ReadOnlyCommand -Command 'set cli pager off' -Rules (New-GuardRule -Name 'A' -PagingCommand 'terminal length 0' -ExactCommands @('set cli pager off') -ListedCommands @('set cli pager off'))).Allowed | Should -BeFalse
+        (Test-ReadOnlyCommand -Command 'SET CLI PAGER OFF' -Rules (New-GuardRule -Name 'A' -PagingCommand 'SET CLI PAGER OFF')).Allowed | Should -BeFalse
+        (Test-ReadOnlyCommand -Command 'screen-length 0 temporary' -Rules (New-GuardRule -Name 'A' -PagingCommand 'screen-length 0 temporary')).Allowed | Should -BeFalse -Because 'a new paging command needs a release of the tool'
+        (Test-ReadOnlyCommand -Command 'set cli pager on' -Rules (New-GuardRule -Name 'A' -PagingCommand 'set cli pager on')).Allowed | Should -BeFalse
+    }
+    It 'never allows a harmful command glued to a listed one (4,000 made-up lines)' {
+        $rule = New-GuardRule -Name 'Example.OS' -PagingCommand 'terminal length 0' -ListedCommands @('show version', 'get system status', 'show clock') -ExactCommands @('get system status')
+        $anyShow = New-GuardRule -Name 'Example.Any' -PagingCommand 'terminal length 0' -AllowAnyShow $true -ListedCommands @('show version', 'get system status') -ExactCommands @('get system status')
+        $good = @('show version', 'get system status', 'show clock')
+        $glue = @(' ; ', ';', ' && ', ' | ', '|', "`n", "`r`n", "`t", ' ', '  ', ' & ', ' `', ' $(', ' > ', ' | redirect ', ' | tee ', ' | include (a|', ' | include "a | ')
+        $random = [System.Random]::new(20261226)
+        $allowed = [System.Collections.Generic.List[string]]::new()
+        for ($i = 0; $i -lt 4000; $i++) {
+            $first = $good[$random.Next($good.Count)]
+            $bad = $Harmful[$random.Next($Harmful.Count)]
+            $join = $glue[$random.Next($glue.Count)]
+            $line = if ($random.Next(2) -eq 0) { $first + $join + $bad } else { $bad + $join + $first }
+            foreach ($candidate in $rule, $anyShow) { if ((Test-ReadOnlyCommand -Command $line -Rules $candidate -AllowEnable $true).Allowed) { $allowed.Add($line) } }
+        }
+        # with every show command allowed, 'show version <words>' is a show command with arguments; nothing that starts with a harmful word may pass
+        @($allowed | Where-Object { $_ -notmatch '^show (?:version|clock) [a-z0-9 .:-]+$' }) | Should -BeNullOrEmpty
+        @($allowed | Where-Object { $_ -match '\b(?:redirect|tee)\b|[;&|>`$]|\r|\n|\t' }) | Should -BeNullOrEmpty
+    }
+    It 'takes a job command that is an extra command of the platform file, and refuses one that is neither that nor a show command' {
+        [void](Add-ExamplePlatform)
+        $device = [pscustomobject]@{ Name = 'EX1'; Address = '192.0.2.50'; VendorProfile = 'Example.OS'; Port = 22; CredentialSecretName = 'Example-Cred'; EnableSecretName = ''; Enabled = $true; ProfileOverrides = @{}; Groups = @('Firewalls'); RejectedCommandHint = '' }
+        $resolved = Get-TestProfile -Device $device -Settings (Get-TestSettings -Root (Join-Path $TestDrive 'x'))
+        $job = [pscustomobject]@{ Name = 'J1'; Type = 'Device.CLI.ReadOnlyCommands'; Description = ''; TargetGroups = @(); TargetDevices = @('*'); IncludeStartupConfig = $false; Commands = @('get system status', 'show version', 'show inventory', 'exit', 'terminal length 0'); CommandsByVendor = @{}; CommandSet = ''; Items = @(); CommandTimeoutSeconds = 0 }
+        $rows = @(Get-PreflightRow -Device $device -Profile $resolved -Activity @($job) | Where-Object Scope -eq 'J1' | ForEach-Object { '{0}|{1}|{2}' -f $_.Command, $_.Allowed, $_.Rule })
+        $rows | Should -Be @('get system status|True|Allow:Platform', 'show version|True|Allow:Show', 'show inventory|False|NotListedForPlatform', 'exit|False|CliShowOnly', 'terminal length 0|False|CliShowOnly')
+    }
+    It 'lets an override name an extra command of the file as the configuration command, and nothing else that is not a show command' {
+        [void](Add-ExamplePlatform)
+        $make = { param($Overrides) [pscustomobject]@{ Name = 'EX1'; Address = '192.0.2.50'; VendorProfile = 'Example.OS'; Port = 22; CredentialSecretName = 'c'; EnableSecretName = ''; Enabled = $true; ProfileOverrides = $Overrides; Groups = @(); RejectedCommandHint = '' } }
+        $settings = Get-TestSettings -Root (Join-Path $TestDrive 'x')
+        (Get-TestProfile -Device (& $make @{ RunningConfigCommand = 'get system status' }) -Settings $settings).RunningConfigCommand | Should -Be 'get system status'
+        { Get-TestProfile -Device (& $make @{ RunningConfigCommand = 'display current-configuration' }) -Settings $settings } | Should -Throw -ExpectedMessage "*must be a literal show command, or one of the extra commands of the platform file (get system status)*"
+        { Get-TestProfile -Device (& $make @{ DisablePagingCommand = 'set cli pager off' }) -Settings $settings } | Should -Throw -ExpectedMessage "*must be 'terminal length 0'*"
+    }
+}

@@ -221,7 +221,7 @@ function Invoke-TestGuard {
     # The read-only guard's answer for one command on one platform.
     [CmdletBinding()]
     param([AllowNull()][AllowEmptyString()][string]$Command, [Parameter(Mandatory = $true)][string]$Vendor, [bool]$AllowEnable = $false, [string[]]$ExtraBlockedPatterns = @())
-    return (Test-ReadOnlyCommand -Command $Command -VendorProfile $Vendor -AllowEnable $AllowEnable -ExtraBlockedPatterns $ExtraBlockedPatterns)
+    return (Test-ReadOnlyCommand -Command $Command -Rules (Get-PlatformGuardRule -Vendor $Vendor) -AllowEnable $AllowEnable -ExtraBlockedPatterns $ExtraBlockedPatterns)
 }
 
 function Get-TestActivity {

@@ -264,7 +264,7 @@ Describe 'PAN-OS as a platform' {
         $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot '../src/Invoke-PSCatToolsReadOnly.ps1'), [ref]$null, [ref]$null)
         $names = 'Get-ReadOnlyPolicyData', 'New-PolicyVerdict', 'New-PolicyException', 'Split-CommandPipe', 'Test-ReadOnlyCommand', 'Get-PolicySelfTestCorpus', 'Invoke-PolicySelfTest',
             'Get-PromptHostname', 'Test-ShellPager', 'Get-BuiltInProfiles', 'Resolve-DeviceProfile', 'Merge-ConfigTable', 'Get-ConfigValue', 'Test-RegexList', 'Get-SessionCommandPlan', 'Get-ActivityCommandPlan',
-            'Initialize-PlatformTable', 'ConvertTo-BaseProfile'
+            'Initialize-PlatformTable', 'ConvertTo-BaseProfile', 'Get-PlatformName', 'Get-PlatformRejectedHint', 'Get-PlatformGuardRule', 'New-GuardRule'
         foreach ($fn in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in $names }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
         $script:KnownReportItems = @('Version', 'Inventory', 'Arp', 'Mac', 'Interfaces', 'Neighbors')
         $script:Settings = @{ Profiles = @{}; Security = @{} }
@@ -279,10 +279,10 @@ Describe 'PAN-OS as a platform' {
         @(Invoke-PolicySelfTest).Count | Should -Be 0
     }
     It 'allows the one session command on PAN-OS only, exactly as written' {
-        $v = Test-ReadOnlyCommand -Command 'set cli pager off' -VendorProfile 'PaloAlto.PANOS'
+        $v = Test-ReadOnlyCommand -Command 'set cli pager off' -Rules (Get-PlatformGuardRule -Vendor 'PaloAlto.PANOS')
         $v.Allowed | Should -BeTrue
         $v.Rule | Should -BeExactly 'Allow:set cli pager off'
-        foreach ($vendor in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS') { (Test-ReadOnlyCommand -Command 'set cli pager off' -VendorProfile $vendor).Allowed | Should -BeFalse }
+        foreach ($vendor in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS') { (Test-ReadOnlyCommand -Command 'set cli pager off' -Rules (Get-PlatformGuardRule -Vendor $vendor)).Allowed | Should -BeFalse }
     }
     It 'refuses <Command> on PAN-OS' -ForEach @(
         @{ Command = 'configure' }, @{ Command = 'set cli pager on' }, @{ Command = 'Set cli pager off' }, @{ Command = 'set cli pager off ' }, @{ Command = 'set  cli pager off' }
@@ -290,7 +290,7 @@ Describe 'PAN-OS as a platform' {
         @{ Command = 'load config from x' }, @{ Command = 'save config to x' }, @{ Command = 'scp export configuration from running-config.xml to u@h:x' }
         @{ Command = 'debug cli on' }, @{ Command = 'ssh host h' }, @{ Command = 'set password' }, @{ Command = "set cli pager off`nconfigure" }, @{ Command = 'set cli pager off; configure' }
     ) {
-        (Test-ReadOnlyCommand -Command $Command -VendorProfile 'PaloAlto.PANOS' -AllowEnable $true).Allowed | Should -BeFalse
+        (Test-ReadOnlyCommand -Command $Command -Rules (Get-PlatformGuardRule -Vendor 'PaloAlto.PANOS') -AllowEnable $true).Allowed | Should -BeFalse
     }
     It 'reads the config with show config running, switches paging off first, and has no startup-config and no enable' {
         $script:Fw.DisablePagingCommand | Should -BeExactly 'set cli pager off'
@@ -305,7 +305,7 @@ Describe 'PAN-OS as a platform' {
     }
     It 'sends only commands the gate allows, for every built-in PAN-OS command' {
         $all = @($script:Fw.DisablePagingCommand, $script:Fw.RunningConfigCommand, $script:Fw.ExitCommand) + @($script:Fw.ReportCommands.Values | ForEach-Object { $_ })
-        foreach ($command in $all) { (Test-ReadOnlyCommand -Command $command -VendorProfile 'PaloAlto.PANOS').Allowed | Should -BeTrue -Because $command }
+        foreach ($command in $all) { (Test-ReadOnlyCommand -Command $command -Rules (Get-PlatformGuardRule -Vendor 'PaloAlto.PANOS')).Allowed | Should -BeTrue -Because $command }
     }
     It 'does not let a profile override change the paging command into anything else' {
         { Resolve-DeviceProfile -Device (New-TestDevice -Vendor 'PaloAlto.PANOS' -Overrides @{ DisablePagingCommand = 'set cli pager on' }) -Settings $script:Settings } | Should -Throw -ExpectedMessage "*must be 'set cli pager off'*"
@@ -381,7 +381,7 @@ Describe 'PAN-OS as a platform' {
             $job.CommandSet | Should -Not -BeNullOrEmpty -Because $job.Name
             $commands = @($script:Fw.CommandSets[[string]$job.CommandSet])
             $commands.Count | Should -BeGreaterThan 0 -Because $job.Name
-            foreach ($command in $commands) { (Test-ReadOnlyCommand -Command $command -VendorProfile 'PaloAlto.PANOS').Allowed | Should -BeTrue -Because $command }
+            foreach ($command in $commands) { (Test-ReadOnlyCommand -Command $command -Rules (Get-PlatformGuardRule -Vendor 'PaloAlto.PANOS')).Allowed | Should -BeTrue -Because $command }
         }
     }
 }
