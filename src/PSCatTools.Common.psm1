@@ -434,8 +434,8 @@ function Hide-PSCatToolsExtraSecret {
         Hides on one line what the Secrets patterns of a platform file match. Used after the built-in rules, never in their place.
     .DESCRIPTION
         A pattern with a group named val (and val2) hides what those groups matched. A pattern without such a group names
-        what stands in front of a secret: everything after the match, to the end of the line, is hidden. Letter case is
-        ignored. A pattern that cannot be used, or that takes longer than two seconds on the line, hides the whole line:
+        what stands in front of a secret: everything after the match, to the end of the line, is hidden (also after a
+        match that has no length, such as a look-behind). Letter case is ignored. A pattern that cannot be used, or that takes longer than two seconds on the line, hides the whole line:
         when in doubt, nothing is shown.
     #>
     [CmdletBinding()]
@@ -454,7 +454,6 @@ function Hide-PSCatToolsExtraSecret {
             # from the end of the line backwards, so that the places of the earlier matches stay right
             for ($i = $found.Count - 1; $i -ge 0; $i--) {
                 $match = $found[$i]
-                if ($match.Length -eq 0) { continue }
                 $named = @(@('val2', 'val') | ForEach-Object { $match.Groups[$_] } | Where-Object { $_.Success -and ($_.Length -gt 0) })
                 if ($named.Count -gt 0) { $result = Hide-PSCatToolsMatchValue -Text $result -Match $match; continue }
                 $end = $match.Index + $match.Length
@@ -1040,6 +1039,13 @@ $script:PlatformReportItems = @('Version', 'Inventory', 'Arp', 'Mac', 'Interface
 $script:PlatformCompleteTypes = @('LastLine', 'BraceBlock', 'SizeOnly')
 $script:PlatformSummaryTypes = @('None', 'Cisco')
 $script:PlatformAuditTypes = @('None', 'Cisco', 'PanosFile')
+# The commands that switch paging off. The list is part of the tool: a platform file names one of them and cannot add one
+# (the read-only guard in Invoke-PSCatToolsReadOnly.ps1 holds the same list and checks again).
+$script:PlatformPagingCommands = @('terminal length 0', 'set cli pager off')
+# Text of a platform file that is shown to a person (names, hints, notes, sample prompts) must not hold a control character
+# or a character that hides or reorders what a terminal shows: C0 and C1 controls, soft hyphen, zero-width and
+# direction-changing characters, line and paragraph separators, byte order mark.
+$script:PlatformUnsafeTextPattern = '[\x00-\x1F\x7F-\x9F\u00AD\u061C\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]'
 # The configuration-mode alarm that applies to every device, whatever a platform file or the settings say.
 $script:BuiltInConfigPromptPattern = '\((?:conf|cfg|ca|dhcp|vlan)[^)]*\)#'
 # Lines that make a careless pattern (a repeated group inside another repetition) take very long: tried on every pattern of a file.
@@ -1308,10 +1314,10 @@ function Read-PSCatToolsPlatformFile {
     if ($declaredName -isnot [string]) { $problems.Add('Name is required and must be text.') }
     elseif ($declaredName -cne $name) { $problems.Add("Name is '$declaredName' but the file is called '$fileName'. The file of a platform is named '<Name>.json', letter for letter.") }
     $displayName = Get-PSCatToolsPlatformValue -Table $document -Name 'DisplayName'
-    if (($displayName -isnot [string]) -or [string]::IsNullOrWhiteSpace($displayName) -or ($displayName.Length -gt 80) -or ($displayName -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('DisplayName is required: one line of text, at most 80 characters.'); $displayName = '' }
+    if (($displayName -isnot [string]) -or [string]::IsNullOrWhiteSpace($displayName) -or ($displayName.Length -gt 80) -or ($displayName -cmatch $script:PlatformUnsafeTextPattern)) { $problems.Add('DisplayName is required: one line of text, at most 80 characters.'); $displayName = '' }
     $hint = Get-PSCatToolsPlatformValue -Table $document -Name 'Hint'
     if ($null -eq $hint) { $hint = '' }
-    elseif (($hint -isnot [string]) -or ($hint.Length -gt 200) -or ($hint -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('Hint must be one line of text, at most 200 characters.'); $hint = '' }
+    elseif (($hint -isnot [string]) -or ($hint.Length -gt 200) -or ($hint -cmatch $script:PlatformUnsafeTextPattern)) { $problems.Add('Hint must be one line of text, at most 200 characters.'); $hint = '' }
 
     # ---- Defaults
     # What the menu and the setup suggest for a new device of this platform: the name its login is saved under, its group,
@@ -1324,7 +1330,7 @@ function Read-PSCatToolsPlatformFile {
             Test-PSCatToolsPlatformKey -Table $defaultsRaw -Allowed @('CredentialSecretName', 'Group', 'LoginNote') -Where 'Defaults' -Problems $problems
             $loginNote = Get-PSCatToolsPlatformValue -Table $defaultsRaw -Name 'LoginNote'
             if ($null -ne $loginNote) {
-                if (($loginNote -isnot [string]) -or [string]::IsNullOrWhiteSpace($loginNote) -or ($loginNote.Length -gt 600) -or ($loginNote -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('Defaults.LoginNote must be one line of text, at most 600 characters.') }
+                if (($loginNote -isnot [string]) -or [string]::IsNullOrWhiteSpace($loginNote) -or ($loginNote.Length -gt 600) -or ($loginNote -cmatch $script:PlatformUnsafeTextPattern)) { $problems.Add('Defaults.LoginNote must be one line of text, at most 600 characters.') }
                 else { $defaults['LoginNote'] = $loginNote }
             }
             $secretName = Get-PSCatToolsPlatformValue -Table $defaultsRaw -Name 'CredentialSecretName'
@@ -1360,7 +1366,10 @@ function Read-PSCatToolsPlatformFile {
             if ($configOk) { $session['ConfigModePromptPattern'] = $configPattern }
         }
         $paging = Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'PagingCommand'
-        if (Test-PSCatToolsPlatformCommandText -Command $paging -Where 'Session.PagingCommand' -Problems $problems) { $session['PagingCommand'] = $paging }
+        if (Test-PSCatToolsPlatformCommandText -Command $paging -Where 'Session.PagingCommand' -Problems $problems) {
+            if ($script:PlatformPagingCommands -ccontains $paging) { $session['PagingCommand'] = $paging }
+            else { $problems.Add("Session.PagingCommand must be one of the commands the tool knows for switching paging off: $(@($script:PlatformPagingCommands | ForEach-Object { "'$_'" }) -join ', ') (exact text). A device that needs another one needs a release of the tool.") }
+        }
         $exit = Get-PSCatToolsPlatformValue -Table $sessionRaw -Name 'ExitCommand'
         if (($exit -isnot [string]) -or (@('exit', 'logout') -cnotcontains $exit)) { $problems.Add("Session.ExitCommand is required and must be 'exit' or 'logout'.") }
         else { $session['ExitCommand'] = $exit }
@@ -1384,7 +1393,7 @@ function Read-PSCatToolsPlatformFile {
         if ($null -eq $configSamples) { $configSamples = [object[]]@() }
         if (($session['ConfigModePromptPattern'].Length -gt 0) -and ($configSamples.Count -eq 0)) { $problems.Add('Session.SampleConfigPrompts is required when Session.ConfigModePromptPattern is given: at least one configuration-mode prompt that the pattern has to catch.'); $sampleOk = $false }
         foreach ($sample in @($samples) + @($configSamples)) {
-            if (($sample -isnot [string]) -or ($sample.Length -eq 0) -or ($sample.Length -gt 200) -or ($sample -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('Session.SamplePrompts and Session.SampleConfigPrompts hold prompts as text: one line each, at most 200 characters.'); $sampleOk = $false; break }
+            if (($sample -isnot [string]) -or ($sample.Length -eq 0) -or ($sample.Length -gt 200) -or ($sample -cmatch $script:PlatformUnsafeTextPattern)) { $problems.Add('Session.SamplePrompts and Session.SampleConfigPrompts hold prompts as text: one line each, at most 200 characters.'); $sampleOk = $false; break }
         }
         if ($sampleOk -and $promptOk -and $configOk) {
             $session['SamplePrompts'] = [string[]]@($samples)
@@ -1435,7 +1444,7 @@ function Read-PSCatToolsPlatformFile {
             $completeValue = Get-PSCatToolsPlatformValue -Table $completeRaw -Name 'Value'
             if (($completeType -isnot [string]) -or ($script:PlatformCompleteTypes -cnotcontains $completeType)) { $problems.Add("Backup.Complete.Type must be one of: $($script:PlatformCompleteTypes -join ', ').") }
             else {
-                $valueIsLine = ($completeValue -is [string]) -and ($completeValue.Trim().Length -gt 0) -and ($completeValue.Length -le 200) -and (-not ($completeValue -cmatch '[\x00-\x1F\x7F]')) -and ($completeValue -ceq $completeValue.Trim())
+                $valueIsLine = ($completeValue -is [string]) -and ($completeValue.Trim().Length -gt 0) -and ($completeValue.Length -le 200) -and (-not ($completeValue -cmatch $script:PlatformUnsafeTextPattern)) -and ($completeValue -ceq $completeValue.Trim())
                 if ($completeType -ceq 'LastLine') {
                     if (-not $valueIsLine) { $problems.Add('Backup.Complete.Value is required for the type LastLine: the line a complete configuration finishes with, for example "end".') }
                     else { $backup['Complete'] = [ordered]@{ Type = 'LastLine'; Value = $completeValue } }
@@ -1560,7 +1569,7 @@ function Read-PSCatToolsPlatformFile {
             foreach ($hintName in 'RejectedCommand', 'CutOff', 'MissingLine') {
                 $hintText = Get-PSCatToolsPlatformValue -Table $hintsRaw -Name $hintName
                 if ($null -eq $hintText) { continue }
-                if (($hintText -isnot [string]) -or [string]::IsNullOrWhiteSpace($hintText) -or ($hintText.Length -gt 600) -or ($hintText -cmatch '[\x00-\x1F\x7F]')) { $problems.Add("Hints.$hintName must be one line of text, at most 600 characters.") }
+                if (($hintText -isnot [string]) -or [string]::IsNullOrWhiteSpace($hintText) -or ($hintText.Length -gt 600) -or ($hintText -cmatch $script:PlatformUnsafeTextPattern)) { $problems.Add("Hints.$hintName must be one line of text, at most 600 characters.") }
                 else { $hints[$hintName] = $hintText }
             }
             $notesRaw = Get-PSCatToolsPlatformValue -Table $hintsRaw -Name 'RejectedNotes'
@@ -1576,7 +1585,7 @@ function Read-PSCatToolsPlatformFile {
                         Test-PSCatToolsPlatformKey -Table $entry -Allowed @('Pattern', 'Text') -Where $where -Problems $problems
                         $noteText = Get-PSCatToolsPlatformValue -Table $entry -Name 'Text'
                         $patternOk = Test-PSCatToolsPlatformPattern -Pattern (Get-PSCatToolsPlatformValue -Table $entry -Name 'Pattern') -Where "$where.Pattern" -Problems $problems
-                        if (($noteText -isnot [string]) -or [string]::IsNullOrWhiteSpace($noteText) -or ($noteText.Length -gt 400) -or ($noteText -cmatch '[\x00-\x1F\x7F]')) { $problems.Add("$where.Text must be one line of text, at most 400 characters."); continue }
+                        if (($noteText -isnot [string]) -or [string]::IsNullOrWhiteSpace($noteText) -or ($noteText.Length -gt 400) -or ($noteText -cmatch $script:PlatformUnsafeTextPattern)) { $problems.Add("$where.Text must be one line of text, at most 400 characters."); continue }
                         if ($patternOk) { $rows.Add([pscustomobject]@{ Pattern = [string](Get-PSCatToolsPlatformValue -Table $entry -Name 'Pattern'); Text = [string]$noteText }) }
                     }
                     $hints['RejectedNotes'] = [object[]]$rows.ToArray()
@@ -1805,6 +1814,17 @@ function Get-PSCatToolsPlatformSecret {
     return $map
 }
 
+function Get-PSCatToolsPlatformPagingCommand {
+    <#
+    .SYNOPSIS
+        The commands a platform file can name for switching paging off. The list is part of the tool.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param()
+    return [string[]]@($script:PlatformPagingCommands)
+}
+
 function Get-PSCatToolsPlatformSummary {
     <#
     .SYNOPSIS
@@ -1858,4 +1878,4 @@ Export-ModuleMember -Function Expand-PSCatToolsPath, Test-PSCatToolsUnsetVariabl
     ConvertTo-PSCatToolsConfigLine, Test-PSCatToolsPanosConfig, Get-PSCatToolsPanosFileCheck, Get-PSCatToolsSecretStorage, Get-PSCatToolsConfigSecret, Hide-PSCatToolsConfigSecret, Get-PSCatToolsConfigHeader,
     Compare-PSCatToolsSavedConfig, Get-PSCatToolsConfigFinding, Get-PSCatToolsBackupFolder, Get-PSCatToolsFolderAudit, Get-PSCatToolsFleetAudit, Find-PSCatToolsConfigText,
     Get-PSCatToolsConfigPromptPattern, Get-PSCatToolsReportItem, Get-PSCatToolsPlatformFolder, Split-PSCatToolsPromptPattern, Get-PSCatToolsPromptRegexText, Read-PSCatToolsPlatformFile,
-    Get-PSCatToolsPlatformApproval, Get-PSCatToolsPlatform, Get-PSCatToolsPlatformCommand, Get-PSCatToolsPlatformSummary, Get-PSCatToolsPlatformAudit, Get-PSCatToolsPlatformSecret, Hide-PSCatToolsExtraSecret
+    Get-PSCatToolsPlatformApproval, Get-PSCatToolsPlatform, Get-PSCatToolsPlatformCommand, Get-PSCatToolsPlatformSummary, Get-PSCatToolsPlatformAudit, Get-PSCatToolsPlatformSecret, Hide-PSCatToolsExtraSecret, Get-PSCatToolsPlatformPagingCommand

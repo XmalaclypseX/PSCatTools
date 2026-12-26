@@ -24,7 +24,7 @@
     "PromptPattern": "(?<host>[\\w.\\-]+)>",
     "_ConfigModePromptPattern": "A prompt that means configuration mode. It is ADDED to the built-in alarm; it cannot replace it. When the tool sees such a prompt it closes the session and sends nothing more.",
     "ConfigModePromptPattern": "[\\w.\\-]+#",
-    "_PagingCommand": "The command that switches paging off. It must be one the tool knows: 'terminal length 0' or 'set cli pager off'. Another one needs a new release of the tool.",
+    "_PagingCommand": "The command that switches paging off. Exactly 'terminal length 0' or 'set cli pager off'; any other text makes the file invalid. Another one needs a new release of the tool.",
     "PagingCommand": "terminal length 0",
     "_ExitCommand": "exit or logout.",
     "ExitCommand": "exit",
@@ -60,7 +60,7 @@
   "_AllowAnyShow": "false (the default): a job may send only the show commands this file lists. true is a BROAD PERMISSION: any command that starts with show may be sent. The menu shows it before you approve the file.",
   "AllowAnyShow": false,
 
-  "_ExtraReadOnlyCommands": "Exact commands that do not start with show and that a job may send (for example 'display version'). No wildcards, no pipes. A command whose first word changes a device, leaves it or belongs to the session is refused whatever is listed here.",
+  "_ExtraReadOnlyCommands": "Exact commands that do not start with show and that a job may send (for example 'display version'). No wildcards, no pipes. The tool refuses a command with a word it knows to change a device, raise the privilege level, leave the device or belong to the session, and abbreviations of such words. It cannot know every vendor's words: read each command you list here and be sure that it only reads. Everything listed is shown again before the file is approved.",
   "ExtraReadOnlyCommands": [],
 
   "_Errors": "Patterns of the lines with which the device says that it rejected a command.",

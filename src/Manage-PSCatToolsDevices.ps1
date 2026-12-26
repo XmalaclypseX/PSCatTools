@@ -1892,7 +1892,10 @@ function Invoke-PlatformMenu {
     # hash of the file in settings.json: when the file changes, the approval ends.
     Write-Host ''
     Write-Host 'PLATFORMS (device types). One JSON file each; a file holds data only, nothing in it is ever run.' -ForegroundColor Cyan
-    $problem = Read-PlatformList -ToolRoot $PSScriptRoot -ConfigPath $script:ConfigDir
+    # the folder of the tool: where its scripts and its platforms folder are
+    $toolRoot = $PSScriptRoot
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:ToolPath)) { $toolRoot = [System.IO.Path]::GetDirectoryName([string]$script:ToolPath) }
+    $problem = Read-PlatformList -ToolRoot $toolRoot -ConfigPath $script:ConfigDir
     if ($problem.Length -gt 0) { Write-Host ('  The platform files could not be read: {0}' -f $problem) -ForegroundColor Yellow }
     $rows = @($script:Platforms)
     if ($rows.Count -eq 0) { return }
@@ -1918,7 +1921,7 @@ function Invoke-PlatformMenu {
     if ($listing.Exit -eq -2) { Write-Host '  The tool could not be started, so the commands could not be checked. Nothing can be approved.' -ForegroundColor Yellow; return }
     if ([string]$row.Source -ceq 'Shipped') { Write-Host '  This platform comes with the tool: there is nothing to approve.'; return }
     if ($listing.Exit -ne 0) { Write-Host '  This file cannot be approved as it is: correct what is listed above (PROBLEM and REFUSED), then come back.' -ForegroundColor Yellow; return }
-    if ([string]$row.State -ceq 'Approved') { Write-Host '  This file is approved. When the file changes, the approval ends by itself. To withdraw it now, remove the file or its entry under ApprovedPlatforms in settings.json.'; return }
+    if ([string]$row.State -ceq 'Approved') { Write-Host '  This file is approved. When the file changes, the approval ends by itself. To withdraw it now, remove its entry under ApprovedPlatforms in settings.json: its devices then fail with PlatformNotApproved and are not contacted.'; return }
     Write-Host ''
     Write-Host '  Approving means: from the next run on, the tool sends the commands listed above to every device of this platform.' -ForegroundColor Yellow
     Write-Host '  Read the list. The read-only guard has accepted each command, but only you know whether it is harmless on this device type.'
@@ -1926,7 +1929,7 @@ function Invoke-PlatformMenu {
     $typed = Read-Text -Prompt ("  Type the name of the platform ({0}) to approve this file, or Enter to leave it unapproved" -f $row.Name)
     if ($typed -cne [string]$row.Name) { Write-Host '  Not approved. Nothing was changed.'; return }
     # The file that is approved is the file that was shown: it must not have changed in between.
-    $again = @(Get-PSCatToolsPlatformSummary -ToolRoot $PSScriptRoot -ConfigPath $script:ConfigDir | Where-Object { [string]$_.Name -ceq [string]$row.Name })
+    $again = @(Get-PSCatToolsPlatformSummary -ToolRoot $toolRoot -ConfigPath $script:ConfigDir | Where-Object { [string]$_.Name -ceq [string]$row.Name })
     $shownHash = @(@($listing.Output) | ForEach-Object { if ($_ -match 'SHA-256:\s*([0-9A-Fa-f]{64})') { $Matches[1].ToUpperInvariant() } })
     if (($again.Count -ne 1) -or ([string]$again[0].Sha256 -ine [string]$row.Sha256) -or ($shownHash.Count -ne 1) -or ($shownHash[0] -ine [string]$row.Sha256)) {
         Write-Host '  The file changed while it was shown. Nothing was approved: choose W again and read the new list.' -ForegroundColor Yellow
@@ -1934,7 +1937,7 @@ function Invoke-PlatformMenu {
     }
     Save-PlatformApproval -Name ([string]$row.Name) -Sha256 ([string]$row.Sha256)
     if ($script:SaveResult -cne 'Written') { return }
-    $null = Read-PlatformList -ToolRoot $PSScriptRoot -ConfigPath $script:ConfigDir
+    $null = Read-PlatformList -ToolRoot $toolRoot -ConfigPath $script:ConfigDir
     $now = @($script:Platforms | Where-Object { [string]$_.Name -ceq [string]$row.Name })
     if (($now.Count -eq 1) -and ([string]$now[0].State -ceq 'Approved')) { Write-Host ("  '{0}' is approved. A device can be given this platform with [A] or [E]." -f $row.Name) -ForegroundColor Green }
     else { Write-Host '  settings.json was written, but the file does not show as approved. Choose W again to see why.' -ForegroundColor Yellow }

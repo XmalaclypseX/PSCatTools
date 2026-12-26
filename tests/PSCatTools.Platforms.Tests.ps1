@@ -1413,3 +1413,241 @@ Describe 'tools for the author of a platform file' {
         foreach ($word in 'Test-PSCatToolsPlatform.ps1', 'platform-template.json', 'platforms.local', 'PlatformNotApproved', 'PlatformInvalid', 'AllowAnyShow', 'SessionFile', 'option W', '-ListPlatforms') { $guide | Should -Match ([regex]::Escape($word)) -Because $word }
     }
 }
+
+Describe 'menu option W, from the list to the written approval' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'PSCatTools.TestDevice.ps1')
+        $script:SourceRootW = (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
+        # every function of the menu, loaded through the AST: the menu's own code never runs
+        $menuAst = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:SourceRootW 'Manage-PSCatToolsDevices.ps1'), [ref]$null, [ref]$null)
+        foreach ($fn in $menuAst.FindAll({ ($args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst]) -and ($args[0].Parent -isnot [System.Management.Automation.Language.FunctionMemberAst]) }, $false)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+        $script:SafeNameRegex = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'
+        $script:Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+        $script:PwshPath = (Get-Process -Id $PID).Path
+        $script:ToolPath = Join-Path $script:SourceRootW 'Invoke-PSCatToolsReadOnly.ps1'
+        $script:InputEnded = $false
+        $script:SaveResult = ''
+        $script:ValidateExit = -1
+        $script:ValidateOutput = @()
+        $script:Platforms = @(); $script:KnownVendors = @()
+        function New-MenuConfig {
+            param([string]$Extra = '[]')
+            $config = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory((Join-Path $config 'platforms.local'))
+            foreach ($name in 'settings.json', 'activities.json', 'inventory.json') { Copy-Item -LiteralPath (Join-Path $script:SourceRootW $name) -Destination $config }
+            $text = [System.IO.File]::ReadAllText((Join-Path $script:SourceRootW '../docs/platform-template.json')).Replace('"ExtraReadOnlyCommands": []', ('"ExtraReadOnlyCommands": ' + $Extra))
+            [System.IO.File]::WriteAllText((Join-Path $config 'platforms.local/Example.OS.json'), $text)
+            $script:ConfigDir = $config
+            return $config
+        }
+        function Set-MenuAnswer {
+            # What the person at the menu answers: the platform chosen from the list, and the text typed at the approval.
+            param([string]$Choice, [string]$Typed, [bool]$Confirm = $true)
+            $script:MenuChoice = $Choice; $script:MenuTyped = $Typed; $script:Asked = [System.Collections.Generic.List[string]]::new()
+            $script:SaveResult = ''
+            $script:Cmdlet = [pscustomobject]@{ Answer = $Confirm } | Add-Member -MemberType ScriptMethod -Name ShouldProcess -Value { param($Target, $Action) return [bool]$this.Answer } -PassThru
+        }
+        Mock Write-Host { }
+        Mock Read-Choice { return $script:MenuChoice }
+        Mock Read-Text { $script:Asked.Add([string]$Prompt); return $script:MenuTyped }
+    }
+
+    It 'approves the file when its name is typed: settings.json gets the hash, a safety copy is kept, and the platform can be used' {
+        $config = New-MenuConfig
+        $before = [System.IO.File]::ReadAllText((Join-Path $config 'settings.json'))
+        $hash = (Get-FileHash -LiteralPath (Join-Path $config 'platforms.local/Example.OS.json') -Algorithm SHA256).Hash
+        Set-MenuAnswer -Choice 'Example.OS' -Typed 'Example.OS'
+        Invoke-PlatformMenu
+        $script:SaveResult | Should -Be 'Written'
+        $after = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $config 'settings.json'))) -AsHashtable -DateKind String
+        $after['ApprovedPlatforms']['Example.OS']['Sha256'] | Should -BeExactly $hash
+        $after['ApprovedPlatforms']['Example.OS']['ApprovedUtc'] | Should -Match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\z'
+        $copies = @(Get-ChildItem -LiteralPath $config -Filter 'settings.json.pre-manage-*')
+        $copies.Count | Should -Be 1
+        [System.IO.File]::ReadAllText($copies[0].FullName) | Should -BeExactly $before
+        @(Get-ChildItem -LiteralPath $config -Filter '*.tmp-*').Count | Should -Be 0
+        @($script:Platforms | Where-Object Name -eq 'Example.OS')[0].State | Should -Be 'Approved'
+        $script:KnownVendors | Should -Contain 'Example.OS'
+        @($script:Asked | Where-Object { $_ -match 'Type the name of the platform \(Example\.OS\)' }).Count | Should -Be 1
+        # the tool agrees: its own pre-flight accepts the settings (the sample list has no device, so it ends with 3 for that reason only)
+        $run = & $script:PwshPath -NoLogo -NoProfile -NonInteractive -File $script:ToolPath -ConfigPath $config -ListPlatforms -PlatformName 'Example.OS' 2>&1
+        (@($run | ForEach-Object { [string]$_ }) -join "`n") | Should -Match '== Example\.OS  \[your file, approved\]'
+    }
+    It 'writes nothing when <Case>' -ForEach @(
+        @{ Case = 'Enter is pressed instead of the name'; Typed = ''; Confirm = $true }
+        @{ Case = 'another name is typed'; Typed = 'Cisco.IOS'; Confirm = $true }
+        @{ Case = 'the name is typed in another letter case'; Typed = 'example.os'; Confirm = $true }
+        @{ Case = 'YES is typed'; Typed = 'YES'; Confirm = $true }
+        @{ Case = 'the name is typed but the run is -WhatIf'; Typed = 'Example.OS'; Confirm = $false }
+    ) {
+        $config = New-MenuConfig
+        $before = @(Get-ChildItem -LiteralPath $config -Recurse -File | ForEach-Object { '{0}|{1}' -f $_.Name, (Get-FileHash -LiteralPath $_.FullName).Hash })
+        Set-MenuAnswer -Choice 'Example.OS' -Typed $Typed -Confirm $Confirm
+        Invoke-PlatformMenu
+        # the question was reached and answered: the file was shown and could have been approved
+        @($script:Asked | Where-Object { $_ -match 'Type the name of the platform \(Example\.OS\)' }).Count | Should -Be 1
+        $script:SaveResult | Should -Not -Be 'Written'
+        @(Get-ChildItem -LiteralPath $config -Recurse -File | ForEach-Object { '{0}|{1}' -f $_.Name, (Get-FileHash -LiteralPath $_.FullName).Hash }) | Should -Be $before
+    }
+    It 'does not even ask for the name when the guard refuses a command of the file, or for a platform that comes with the tool' {
+        $config = New-MenuConfig -Extra '[ "reload" ]'
+        $before = [System.IO.File]::ReadAllText((Join-Path $config 'settings.json'))
+        Set-MenuAnswer -Choice 'Example.OS' -Typed 'Example.OS'
+        Invoke-PlatformMenu
+        $script:Asked.Count | Should -Be 0
+        Should -Invoke Write-Host -ParameterFilter { [string]$Object -like '*This file cannot be approved as it is*' } -Times 1 -Exactly
+        Should -Invoke Write-Host -ParameterFilter { [string]$Object -like '*Extra*reload*REFUSED*' } -Times 1 -Exactly
+        [System.IO.File]::ReadAllText((Join-Path $config 'settings.json')) | Should -BeExactly $before
+        Set-MenuAnswer -Choice 'Cisco.IOS' -Typed 'Cisco.IOS'
+        Invoke-PlatformMenu
+        $script:Asked.Count | Should -Be 0
+        Should -Invoke Write-Host -ParameterFilter { [string]$Object -like '*comes with the tool: there is nothing to approve*' } -Times 1 -Exactly
+        [System.IO.File]::ReadAllText((Join-Path $config 'settings.json')) | Should -BeExactly $before
+    }
+    It 'refuses to write when settings.json changed on disk after it was read' {
+        $config = New-MenuConfig
+        Set-MenuAnswer -Choice 'Example.OS' -Typed 'Example.OS'
+        $script:Cmdlet = [pscustomobject]@{ Path = (Join-Path $config 'settings.json') } | Add-Member -MemberType ScriptMethod -Name ShouldProcess -Value { param($Target, $Action) [System.IO.File]::AppendAllText($this.Path, "`n"); return $true } -PassThru
+        $hash = (Get-FileHash -LiteralPath (Join-Path $config 'platforms.local/Example.OS.json') -Algorithm SHA256).Hash
+        { Save-PlatformApproval -Name 'Example.OS' -Sha256 $hash } | Should -Throw -ExpectedMessage '*settings.json changed on disk after it was read. Nothing was written*'
+        [System.IO.File]::ReadAllText((Join-Path $config 'settings.json')) | Should -Not -Match 'ApprovedPlatforms'
+        @(Get-ChildItem -LiteralPath $config -Filter 'settings.json.pre-manage-*').Count | Should -Be 0
+    }
+}
+
+Describe 'what the independent review of 1.1 found, and stays fixed' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'PSCatTools.TestDevice.ps1')
+        $script:SourceRootR = (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path
+        foreach ($text in @(& {
+                    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $script:SourceRootR 'Manage-PSCatToolsDevices.ps1'), [ref]$null, [ref]$null)
+                    $ast.FindAll({ ($args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst]) -and ($args[0].Name -in 'Get-JsonObjectExtent', 'Get-ApprovalText') }, $true) | ForEach-Object { $_.Extent.Text }
+                })) { . ([scriptblock]::Create($text)) }
+        $script:SafeNameRegex = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'
+        function New-ReviewConfig {
+            # One Cisco switch and one device of the example platform; the example file is written and approved.
+            param([scriptblock]$Change = { }, [string]$DeviceExtra = '', [string]$SwitchExtra = '', [bool]$Approve = $true)
+            $definition = New-ExampleDefinition
+            $definition['Reports'] = [ordered]@{ Version = @([ordered]@{ Command = 'show version' }) }
+            $definition['CommandSets'] = [ordered]@{ Health = @('show clock'); AuthDiscovery = @('show users') }
+            & $Change $definition
+            $config = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+            [void][System.IO.Directory]::CreateDirectory((Join-Path $config 'platforms.local'))
+            foreach ($name in 'settings.json', 'activities.json') { Copy-Item -LiteralPath (Join-Path $script:SourceRootR $name) -Destination $config }
+            $inventory = '{ "Groups": [ { "Name": "Access-Switches", "Devices": [ "SW-1" ] }, { "Name": "Firewalls", "Devices": [ "EX-1" ] } ], "Devices": [ ' +
+                '{ "Name": "SW-1", "Address": "192.0.2.11", "VendorProfile": "Cisco.IOS", "Port": 22, "CredentialSecretName": "Cisco-IOS-Cred", "Enabled": true' + $SwitchExtra + ' }, ' +
+                '{ "Name": "EX-1", "Address": "192.0.2.61", "VendorProfile": "Example.OS", "Port": 22, "CredentialSecretName": "Example-Cred", "Enabled": true' + $DeviceExtra + ' } ] }'
+            [System.IO.File]::WriteAllText((Join-Path $config 'inventory.json'), $inventory)
+            $file = Write-PlatformFile -Folder (Join-Path $config 'platforms.local') -Definition $definition
+            $settingsPath = Join-Path $config 'settings.json'
+            if ($Approve) {
+                [System.IO.File]::WriteAllText($settingsPath, (Get-ApprovalText -Text ([System.IO.File]::ReadAllText($settingsPath)) -Name 'Example.OS' -Sha256 (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ApprovedUtc '2026-12-26T12:00:00Z'))
+            }
+            return [pscustomobject]@{ Path = $config; File = $file; Settings = $settingsPath }
+        }
+        function Get-ReviewPlan {
+            param($Config)
+            $script:ParentLog.Clear()
+            Initialize-PlatformTable -ToolRoot $script:SourceRootR -ConfigPath $Config.Path 6>$null
+            $settings = (Get-Settings -Path $Config.Settings -Strict $false).Settings
+            $inventory = Get-Inventory -Path (Join-Path $Config.Path 'inventory.json') -Strict $false
+            $activities = @(Get-Activities -Path (Join-Path $Config.Path 'activities.json'))
+            return (Resolve-RunPlan -Inventory $inventory -Activity $activities -Settings $settings -ActivityName @('*') -DeviceFilter $null -GroupFilter $null -OnlyPair $null)
+        }
+    }
+    AfterAll { Initialize-PlatformTable -ToolRoot $script:TestSourceRoot }
+
+    It 'refuses <Case> when the file is checked, and an approved file with it fails only its own device' -ForEach @(
+        @{ Case = 'exit as the backup command'; Change = { param($d) $d['Backup']['RunningConfig'] = 'exit' } }
+        @{ Case = 'logout as the command for the saved configuration'; Change = { param($d) $d['Backup']['StartupConfig'] = 'logout' } }
+        @{ Case = 'the paging command as a report command'; Change = { param($d) $d['Reports']['Version'] = @([ordered]@{ Command = 'terminal length 0' }) } }
+    ) {
+        $config = New-ReviewConfig -Change $Change
+        $report = @(Get-PlatformReport -ToolRoot $script:SourceRootR -ConfigPath $config.Path -Name 'Example.OS')[0]
+        $report.Passed | Should -BeFalse
+        @($report.Commands | Where-Object { -not $_.Allowed } | ForEach-Object { $_.Rule }) | Should -Contain 'RoleShowOnly'
+        $plan = Get-ReviewPlan -Config $config
+        @($plan.Work | ForEach-Object { $_.Device.Name }) | Should -Be @('SW-1')
+        @($plan.BlockedResults | ForEach-Object { '{0}|{1}' -f $_.Device, $_.ErrorCategory } | Sort-Object -Unique) | Should -Be @('EX-1|PlatformInvalid')
+    }
+    It 'fails only the device when the profile of a device on your own platform cannot be built, and still stops for a platform that comes with the tool' {
+        $own = New-ReviewConfig -DeviceExtra ', "ProfileOverrides": { "RunningConfigCommand": "exit" }'
+        $plan = Get-ReviewPlan -Config $own
+        @($plan.Work | ForEach-Object { $_.Device.Name }) | Should -Be @('SW-1')
+        @($plan.BlockedResults | ForEach-Object { '{0}|{1}' -f $_.Device, $_.ErrorCategory } | Sort-Object -Unique) | Should -Be @('EX-1|PlatformInvalid')
+        $plan.BlockedResults[0].Message | Should -Match "(?s)could not be built from its platform file.*'RunningConfigCommand' must be"
+        @($plan.Rows | Where-Object { $_.Device -eq 'EX-1' })[0].Scope | Should -Be '(platform)'
+        $shipped = New-ReviewConfig -SwitchExtra ', "ProfileOverrides": { "RunningConfigCommand": "exit" }'
+        { Get-ReviewPlan -Config $shipped } | Should -Throw -ExpectedMessage "*Device 'SW-1' profile invalid*"
+    }
+    It 'takes a paging command only from the list in the tool: <Paging>' -ForEach @(
+        @{ Paging = 'screen-length 0 temporary' }, @{ Paging = 'show x paging off' }, @{ Paging = 'Terminal Length 0' }, @{ Paging = 'terminal length 0 ' }, @{ Paging = 'set cli pager on' }
+    ) {
+        $record = Read-Changed -Change { param($d) $d['Session']['PagingCommand'] = $Paging; $d['ExtraReadOnlyCommands'] = @('screen-length 0 temporary') }.GetNewClosure()
+        $record.Valid | Should -BeFalse
+        ($record.Problems -join ' ') | Should -Match "Session\.PagingCommand (?:must be one of the commands the tool knows|starts or ends with a space)"
+    }
+    It 'holds the same list of paging commands in the shared module and in the guard, and the guard checks the role again' {
+        @(Get-PSCatToolsPlatformPagingCommand) | Should -Be @((Get-ReadOnlyPolicyData).PagingCommands)
+        @(Get-PSCatToolsPlatformPagingCommand) | Should -Be @('terminal length 0', 'set cli pager off')
+        # a record that did not come through the loader (a hand-made one) is refused by the verdict as well
+        $record = Read-Changed -Change { }
+        $record.Definition['Session']['PagingCommand'] = 'show x paging off'
+        @(Get-PlatformCommandVerdict -Record $record | Where-Object { $_.Role -eq 'Paging' })[0].Rule | Should -Be 'PagingNotKnown'
+    }
+    It 'refuses the extra command <Command> although the file lists it' -ForEach @(
+        @{ Command = '/system reboot' }, @{ Command = '/system/reset-configuration' }, @{ Command = 'unconfigure switch all' }, @{ Command = 'disable port 1' }, @{ Command = 'reboot-now' }
+        @{ Command = 'exe reboot' }, @{ Command = 'rese' }, @{ Command = 'sav' }, @{ Command = 'system-view' }, @{ Command = 'sys' }, @{ Command = 'super' }, @{ Command = 'create vlan 5' }
+        @{ Command = 'diagnose sys kill 1' }, @{ Command = 'wr' }, @{ Command = 'do show version' }, @{ Command = 'copy a b' }, @{ Command = 'debug all' }, @{ Command = 'request restart system' }
+        @{ Command = 'no logging' }, @{ Command = 'x' }, @{ Command = 'display reset-reason' }, @{ Command = 'get system clear' }, @{ Command = 'REBOOT' }, @{ Command = 'Display Version Rebo' }
+    ) {
+        $rules = New-GuardRule -Name 'Example.OS' -PagingCommand 'terminal length 0' -ListedCommands @($Command) -ExactCommands @($Command)
+        $verdict = Test-ReadOnlyCommand -Command $Command -Rules $rules
+        $verdict.Allowed | Should -BeFalse
+        $record = Read-Changed -Change { param($d) $d['ExtraReadOnlyCommands'] = @($Command) }.GetNewClosure()
+        if ($record.Valid) { @(Get-PlatformCommandVerdict -Record $record | Where-Object { $_.Role -eq 'Extra' })[0].Allowed | Should -BeFalse }
+    }
+    It 'still allows the reading extra command <Command>' -ForEach @(
+        @{ Command = 'display version' }, @{ Command = 'display current-configuration' }, @{ Command = 'display saved-configuration' }, @{ Command = 'get system status' }
+        @{ Command = 'list interfaces' }, @{ Command = 'print status' }, @{ Command = 'display interface brief' }, @{ Command = 'get hardware nic port1' }
+    ) {
+        $rules = New-GuardRule -Name 'Example.OS' -PagingCommand 'terminal length 0' -ListedCommands @($Command) -ExactCommands @($Command)
+        $verdict = Test-ReadOnlyCommand -Command $Command -Rules $rules
+        $verdict.Allowed | Should -BeTrue
+        $verdict.Rule | Should -Be 'Allow:Platform'
+        # and only as that exact text
+        (Test-ReadOnlyCommand -Command ($Command + ' x') -Rules $rules).Allowed | Should -BeFalse
+    }
+    It 'fails only the devices of a platform whose approved file was removed, and says that the file was not found' {
+        $config = New-ReviewConfig
+        [System.IO.File]::Delete($config.File)
+        $plan = Get-ReviewPlan -Config $config
+        @($plan.Work | ForEach-Object { $_.Device.Name }) | Should -Be @('SW-1')
+        @($plan.BlockedResults | ForEach-Object { '{0}|{1}' -f $_.Device, $_.ErrorCategory } | Sort-Object -Unique) | Should -Be @('EX-1|PlatformInvalid')
+        $plan.BlockedResults[0].Message | Should -Match "approved in settings\.json, but its file platforms\.local\\Example\.OS\.json was not found"
+        # with the entry gone as well, the name is unknown: a mistake in the list of devices, as it always was
+        $unapproved = New-ReviewConfig -Approve $false
+        [System.IO.File]::Delete($unapproved.File)
+        { Get-ReviewPlan -Config $unapproved } | Should -Throw -ExpectedMessage "*VendorProfile 'Example.OS' must be one of*"
+    }
+    It 'hides what follows a Secrets pattern whose match has no length' {
+        Hide-PSCatToolsExtraSecret -Text 'apikey made-up-key-1' -Pattern @('(?<=apikey )') | Should -BeExactly 'apikey <hidden>'
+        Hide-PSCatToolsExtraSecret -Text 'apikey made-up-key-1' -Pattern @('x*') | Should -Not -Match 'made-up-key-1'
+        Hide-PSCatToolsExtraSecret -Text 'hostname fw01' -Pattern @('(?<=apikey )') | Should -BeExactly 'hostname fw01'
+    }
+    It 'refuses a character that hides or reorders text in <Key>' -ForEach @(
+        @{ Key = 'Hint'; Value = ("Run show version " + [char]0x9B + "2J") }
+        @{ Key = 'DisplayName'; Value = ("Example " + [char]0x202E + "llawerif") }
+        @{ Key = 'Hint'; Value = ("zero" + [char]0x200B + "width") }
+        @{ Key = 'DisplayName'; Value = ("line" + [char]0x2028 + "break") }
+        @{ Key = 'Hint'; Value = ("soft" + [char]0xAD + "hyphen") }
+    ) {
+        $record = Read-Changed -Change { param($d) $d[$Key] = $Value }.GetNewClosure()
+        $record.Valid | Should -BeFalse
+        ($record.Problems -join ' ') | Should -Match ($Key + ' ')
+    }
+    It 'refuses such a character in the login note and in a sample prompt too' {
+        (Read-Changed -Change { param($d) $d['Defaults']['LoginNote'] = ("note " + [char]0x85 + " more") }).Valid | Should -BeFalse
+        (Read-Changed -Change { param($d) $d['Session']['SamplePrompts'] = @("fw01" + [char]0x200E + ">") }).Valid | Should -BeFalse
+    }
+}

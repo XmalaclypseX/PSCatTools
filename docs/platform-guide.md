@@ -54,12 +54,12 @@ misspelled key is never ignored silently. Upper and lower case in key names matt
 | `Defaults.LoginNote` | One sentence shown when the login is asked for: what the account must be able to do. |
 | `Session.PromptPattern` | Regular expression for the prompt. The group `(?<host>...)` is the host name. |
 | `Session.ConfigModePromptPattern` | A prompt that means configuration mode (see section 4, rule 5). |
-| `Session.PagingCommand` | The command that switches paging off. One of the commands the tool knows: `terminal length 0`, `set cli pager off`. |
+| `Session.PagingCommand` | The command that switches paging off. Exactly one of the two the tool knows: `terminal length 0` or `set cli pager off`. Any other text makes the file invalid. |
 | `Session.ExitCommand` | `exit` or `logout`. |
 | `Session.SamplePrompts` | Real prompts. The file is refused if the pattern does not match each one, or if one sets off the configuration-mode alarm. |
 | `Session.SampleConfigPrompts` | Real configuration-mode prompts. The file is refused if the alarm does not go off for each one. |
 | `Session.UserExecPromptEnd` | For devices with a lower privilege level: the character a prompt of that level ends with (Cisco: `>`). |
-| `Backup.RunningConfig` | The command for the configuration that is backed up. |
+| `Backup.RunningConfig` | The command for the configuration that is backed up. Like `StartupConfig` and every report command, it must be a `show` command or exactly one of `ExtraReadOnlyCommands`. |
 | `Backup.StartupConfig` | Optional: the command for the saved configuration. |
 | `Backup.Complete` | How a complete configuration is recognised: `{ "Type": "LastLine", "Value": "end" }`, `{ "Type": "BraceBlock", "Value": "config {" }` (first line; the block must be closed) or `{ "Type": "SizeOnly" }`. |
 | `Backup.RequiredLines` | Patterns of lines every whole configuration has. A capture without one is not stored. |
@@ -67,7 +67,7 @@ misspelled key is never ignored silently. Upper and lower case in key names matt
 | `Reports` | Commands for the report items `Version`, `Inventory`, `Arp`, `Mac`, `Interfaces`, `Neighbors`: `"Version": [ { "Command": "show version" } ]`. An item that is left out is not collected for this platform. `Optional` is read and kept, but release 1.1 does not act on it yet. |
 | `CommandSets` | Named lists of commands. A job of the type `Device.CLI.ReadOnlyCommands` names a set with `CommandSet`. The sample jobs use `Health` and `AuthDiscovery`. |
 | `AllowAnyShow` | `false` (default): a job may send only the `show` commands this file lists. `true`: any command that starts with `show`. This is a broad permission and is shown before the approval. |
-| `ExtraReadOnlyCommands` | Exact commands that do not start with `show` and that a job may send, for a device whose read commands start with another word. |
+| `ExtraReadOnlyCommands` | Exact commands that do not start with `show` and that a job may send, for a device whose read commands start with another word (`display version`, `get system status`). See rule 2 in section 4 for what is refused. |
 | `Errors` | Patterns of the lines with which the device says it rejected a command. |
 | `Hints` | Words for the person who reads a failure: `RejectedCommand`, `RejectedNotes` (`[{ "Pattern": ..., "Text": ... }]`), `CutOff`, `MissingLine`. |
 | `Secrets` | Extra patterns for lines that hold a secret (rule 6). A group named `val` hides what it matches; without that group everything after the match is hidden. |
@@ -93,9 +93,19 @@ checks every line before it is sent, whatever a file lists.
 1. **The block list runs first.** Words such as `set`, `delete`, `configure` and `reload` stay blocked. So do redirects,
    forbidden characters and unsafe pipes. A file that lists such a command is not used; its devices fail with
    `PlatformInvalid`.
-2. **Commands are exact text.** No wildcards and no patterns can allow a command.
-3. **Paging commands come from a list in the tool** (`terminal length 0`, `set cli pager off`). They are exceptions to
-   the block list, so a new one needs a release of the tool.
+2. **Commands are exact text.** No wildcards and no patterns can allow a command. An extra command
+   (`ExtraReadOnlyCommands`) is also read word by word, with a word split at `/`, `-` and `_`. It is refused when it
+   starts with a word that changes a device, raises the privilege level, leaves the device, reaches another host or
+   belongs to the session (`reboot`, `system`, `super`, `disable`, `create`, `copy`, `debug`, `request`, `no` and many
+   more), with an abbreviation of such a word (`sav`, `rese`, `sys`), or when a word such as `reset`, `kill`, `delete`,
+   `write`, `clear` or `install` stands anywhere in it. This errs on the side of refusing: `display reset-reason` is
+   refused although it only reads.
+   **The tool cannot know every vendor's words.** A command that passes these checks can still change a device you know
+   and the tool does not. Every extra command is shown before the approval, and whoever approves the file is the check
+   that it only reads. Also restrict the account on the device itself (setup guide, section 3): that is the real
+   boundary.
+3. **Paging commands come from a list in the tool** (`terminal length 0`, `set cli pager off`). A file names one of
+   the two, as exact text; a new one needs a release of the tool.
 4. **`show` is not assumed safe on a new platform.** For your files only the listed commands run, unless the file sets
    `AllowAnyShow` to `true`. The platforms that come with the tool keep the rule they always had.
 5. **The configuration-mode alarm can only get stricter.** The built-in pattern always applies; the pattern of the file
@@ -169,13 +179,19 @@ What happens otherwise:
 | State of the file | Devices of that platform | All other devices |
 |---|---|---|
 | Not approved, or changed after the approval | fail with `PlatformNotApproved`; they are not contacted | run as usual |
-| Form not right, or a listed command is refused by the guard | fail with `PlatformInvalid`; they are not contacted | run as usual |
+| Form not right, a listed command is refused by the guard, or the file is missing while `settings.json` still approves it | fail with `PlatformInvalid`; they are not contacted | run as usual |
 
 So one edited file cannot stop a nightly backup. The pre-flight (`-ValidateOnly`) names such devices, the prerequisites
 check (`Get-PSCatToolsPrereqs.ps1`) has a row for every platform file, and the menu says at its start when a file is
 waiting for an approval.
 
-To withdraw an approval, remove the file, or remove its entry under `ApprovedPlatforms` in `settings.json`.
+To withdraw an approval, remove its entry under `ApprovedPlatforms` in `settings.json`: the devices of that platform
+then fail with `PlatformNotApproved` and are not contacted.
+
+If the file itself is removed or renamed while `settings.json` still approves it, its devices fail with
+`PlatformInvalid` (the file was not found) and all others run. If both the file and its entry are gone, a device that
+still names the platform is a mistake in `inventory.json` like any unknown `VendorProfile`: the tool stops with a
+`FATAL:` line before it contacts anything. Give such a device another platform, or disable it, first.
 
 ## 7. What is still in the scripts
 

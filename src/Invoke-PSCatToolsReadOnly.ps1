@@ -979,8 +979,19 @@ function Get-PlatformCommandVerdict {
     $rows = [System.Collections.Generic.List[object]]::new()
     if ($null -eq $Record.Definition) { return $rows.ToArray() }
     $rules = ConvertTo-PlatformGuardRule -Record $Record
+    $policy = Get-ReadOnlyPolicyData
+    $extras = [string[]]@($Record.Definition['ExtraReadOnlyCommands'])
     foreach ($row in @(Get-PSCatToolsPlatformCommand -Definition $Record.Definition)) {
         $verdict = Test-ReadOnlyCommand -Command ([string]$row.Command) -Rules $rules -AllowEnable $false
+        $role = [string]$row.Role
+        # What a command may be in its place, as the profile of a device demands it later: the paging command is one of the
+        # tool's own list; a backup or report command is a literal show command or an exact extra command of the file.
+        if ($verdict.Allowed -and ($role -ceq 'Paging') -and (@($policy.PagingCommands) -cnotcontains [string]$row.Command)) {
+            $verdict = New-PolicyVerdict -Allowed $false -Rule 'PagingNotKnown' -Reason "The paging command must be one of the tool's own list: $(@($policy.PagingCommands | ForEach-Object { "'$_'" }) -join ', '). Another one needs a release of the tool." -Command ([string]$row.Command)
+        }
+        if ($verdict.Allowed -and (($role -ceq 'RunningConfig') -or ($role -ceq 'StartupConfig') -or $role.StartsWith('Report:', [System.StringComparison]::Ordinal)) -and ($extras -cnotcontains [string]$row.Command) -and (-not [regex]::IsMatch([string]$row.Command, '^show\s+\S', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))) {
+            $verdict = New-PolicyVerdict -Allowed $false -Rule 'RoleShowOnly' -Reason 'A backup or report command must be a literal show command, or exactly one of the extra commands of the platform file.' -Command ([string]$row.Command)
+        }
         # the extra commands and the commands of a set run in a job, which takes a show command or an exact extra of the file
         if ($verdict.Allowed -and (([string]$row.Role -ceq 'Extra') -or ([string]$row.Role).StartsWith('Set:', [System.StringComparison]::Ordinal)) -and ([string]$verdict.Rule -cne 'Allow:Platform') -and (-not [regex]::IsMatch([string]$row.Command, '^show\s', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))) {
             $verdict = New-PolicyVerdict -Allowed $false -Rule 'CliShowOnly' -Reason 'A job accepts literal show commands and the exact extra commands of the platform file only.' -Command ([string]$row.Command)
@@ -1048,6 +1059,18 @@ function Initialize-PlatformTable {
         $taken = @($table.Keys | Where-Object { [string]$_ -ieq $name })
         if ((Test-SafeName -Name $name) -and ($taken.Count -eq 0) -and (-not $unusable.ContainsKey($name))) {
             $unusable[$name] = [pscustomobject]@{ Name = $name; FileName = [string]$record.FileName; State = [string]$record.State; Category = $category; Message = $text }
+        }
+    }
+    # A platform that settings.json approves but whose file is no longer there (removed or renamed): its devices fail by
+    # themselves as well, instead of the list of devices being refused as a whole.
+    if (-not [string]::IsNullOrWhiteSpace($ConfigPath)) {
+        $approval = Get-PSCatToolsPlatformApproval -SettingsPath ([System.IO.Path]::Combine($ConfigPath, 'settings.json'))
+        foreach ($approvedName in @($approval.Approved.Keys | ForEach-Object { [string]$_ } | Sort-Object)) {
+            $known = @(@($table.Keys) + @($unusable.Keys) | Where-Object { [string]$_ -ieq $approvedName })
+            if (($known.Count -gt 0) -or (-not (Test-SafeName -Name $approvedName))) { continue }
+            $text = "The platform '$approvedName' is approved in settings.json, but its file platforms.local\$approvedName.json was not found, so it is not used. Put the file back and approve it again in the menu (Manage-PSCatToolsDevices.ps1, option W), or give its devices another platform."
+            Write-ParentLog -Level 'WARN' -EventName 'PlatformInvalid' -Message $text -Data @{ platform = $approvedName; file = "$approvedName.json"; state = 'Missing' }
+            $unusable[$approvedName] = [pscustomobject]@{ Name = $approvedName; FileName = "$approvedName.json"; State = 'Missing'; Category = 'PlatformInvalid'; Message = $text }
         }
     }
     $script:PlatformTable = $table
@@ -1432,19 +1455,32 @@ function Get-ReadOnlyPolicyData {
         # command and cannot add one. 'terminal length 0' is in ExactAllowed above. The commands below would be refused by the
         # verb denylist ('set'), so each is an exception to it: allowed as exactly this text, case-sensitive, and only on a
         # platform whose file names it as its paging command. Its text and why it is harmless:
+        # Every command a platform file may name as its paging command (the shared module holds the same list for its form check).
+        PagingCommands          = @('terminal length 0', 'set cli pager off')
         PagingExceptions        = [ordered]@{
             # an operational-mode command of PAN-OS that switches paging off for this CLI session; it does not touch the firewall's configuration
             'set cli pager off' = 'Exact PAN-OS session command: paging off for this CLI session.'
         }
-        # A platform file can list exact commands that do not start with 'show' (ExtraReadOnlyCommands). Such a command is never
-        # allowed when its first word is one of these: words that change a device, leave it, or belong to the session itself.
-        # This comes on top of the verb denylist above, which applies to every command.
-        DeniedExtraVerbPatterns = @(
-            '^en(?:a(?:b(?:l(?:e)?)?)?)?\z',
-            '^(?:commit|rollback|revert|load|save|restore|import|export|upload|download|upgrade|downgrade|update|patch|exec|execute)\z',
-            '^(?:restart|reset|start|stop|kill|halt|poweroff|wipe|zeroize|purge|unset|undo|add|remove|rm|mkdir|rmdir|mv|move|rename|edit|override|apply|activate|deactivate|push)\z',
-            '^(?:scp|sftp|tftp|ftp|ssh|telnet|rlogin|connect|ping|traceroute|tracert|test|send|mail|system|shell|sh|sudo|su|login|logout|exit|quit|end|terminal)\z',
-            '^(?:factory\S*|sync\S*)\z'
+        # A platform file can list exact commands that do not start with 'show' (ExtraReadOnlyCommands). The verb denylist
+        # above applies to them as to every command. On top of it, such a command is read word by word; a token is also split
+        # at '/', '-' and '_', so that '/system/reset-configuration' is read as system, reset, configuration.
+        # DeniedExtraFirstWords: what the command may not start with - words that change a device, raise the privilege level,
+        # leave the device, reach another host or belong to the session. Refused as the whole word, as any abbreviation of it
+        # from two letters up ('sav', 'rese', 'sys'), and as the start of a longer word when the denied word has four letters
+        # or more ('rebootnow'). A first word of one letter is refused as well.
+        DeniedExtraFirstWords   = @(
+            'enable', 'disable', 'configure', 'unconfigure', 'system', 'super', 'sudo', 'su', 'shell', 'sh', 'exec', 'execute', 'run', 'start', 'stop',
+            'restart', 'reset', 'reboot', 'reload', 'shutdown', 'halt', 'poweroff', 'kill', 'delete', 'erase', 'format', 'wipe', 'zeroize', 'purge', 'clear',
+            'commit', 'rollback', 'revert', 'load', 'save', 'write', 'restore', 'import', 'export', 'upload', 'download', 'upgrade', 'downgrade', 'update',
+            'patch', 'install', 'uninstall', 'set', 'unset', 'undo', 'add', 'remove', 'rm', 'mkdir', 'rmdir', 'mv', 'move', 'rename', 'copy', 'edit', 'create',
+            'new', 'override', 'apply', 'activate', 'deactivate', 'push', 'scp', 'sftp', 'tftp', 'ftp', 'ssh', 'telnet', 'rlogin', 'connect', 'ping',
+            'traceroute', 'tracert', 'test', 'send', 'mail', 'login', 'logout', 'exit', 'quit', 'end', 'terminal', 'factory', 'sync', 'debug', 'request', 'no'
+        )
+        # DeniedExtraAnyWords: what the command may not hold anywhere. Refused as the whole word, as an abbreviation from four
+        # letters up, and as the start of a longer word when the denied word has five letters or more.
+        DeniedExtraAnyWords     = @(
+            'reboot', 'reload', 'reset', 'restart', 'shutdown', 'halt', 'poweroff', 'kill', 'delete', 'erase', 'format', 'wipe', 'zeroize', 'purge',
+            'commit', 'rollback', 'write', 'save', 'upgrade', 'downgrade', 'install', 'uninstall', 'factory', 'clear'
         )
     }
 }
@@ -1691,11 +1727,25 @@ function Test-ReadOnlyCommand {
     # An exact command that the platform file lists (ExtraReadOnlyCommands). It got this far, so no blocking rule above fired;
     # it is refused all the same when its first word changes a device, leaves it or belongs to the session.
     if ($ruleExact -ccontains $text) {
-        $extraVerb = [regex]::Match($text, '^\S+').Value
-        foreach ($pattern in @($policy.DeniedExtraVerbPatterns)) {
-            if ([regex]::IsMatch($extraVerb, $pattern, $options)) {
-                return (New-PolicyVerdict -Allowed $false -Rule 'DeniedExtraVerb' -Reason "The platform file of '$ruleName' lists this command, but its first word '$extraVerb' is one the tool never sends as an extra command (it changes a device, leaves it, or belongs to the session)." -Command $text)
+        $extraWords = [string[]]@($text.ToLowerInvariant() -split '[\s/_\-]+' | Where-Object { $_.Length -gt 0 })
+        $deniedWord = ''
+        if ($extraWords.Count -eq 0) { $deniedWord = $text }
+        else {
+            $firstWord = $extraWords[0]
+            if ($firstWord.Length -lt 2) { $deniedWord = $firstWord }
+            foreach ($word in @($policy.DeniedExtraFirstWords)) {
+                if ($deniedWord.Length -gt 0) { break }
+                if (($firstWord -ceq $word) -or $word.StartsWith($firstWord, [System.StringComparison]::Ordinal) -or (($word.Length -ge 4) -and $firstWord.StartsWith($word, [System.StringComparison]::Ordinal))) { $deniedWord = $firstWord }
             }
+            foreach ($part in $extraWords) {
+                if ($deniedWord.Length -gt 0) { break }
+                foreach ($word in @($policy.DeniedExtraAnyWords)) {
+                    if (($part -ceq $word) -or (($part.Length -ge 4) -and $word.StartsWith($part, [System.StringComparison]::Ordinal)) -or (($word.Length -ge 5) -and $part.StartsWith($word, [System.StringComparison]::Ordinal))) { $deniedWord = $part; break }
+                }
+            }
+        }
+        if ($deniedWord.Length -gt 0) {
+            return (New-PolicyVerdict -Allowed $false -Rule 'DeniedExtraVerb' -Reason "The platform file of '$ruleName' lists this command, but its word '$deniedWord' is one the tool never sends in an extra command (it changes a device, raises the privilege level, leaves the device, reaches another host or belongs to the session)." -Command $text)
         }
         return (New-PolicyVerdict -Allowed $true -Rule 'Allow:Platform' -Reason "Exact command listed by the platform file of '$ruleName' (ExtraReadOnlyCommands)." -Command $text)
     }
@@ -1852,6 +1902,20 @@ function Invoke-PolicySelfTest {
     if ((Test-ReadOnlyCommand -Command 'set cli pager off' -Rules $lists).Allowed) { $failures.Add("[SelfTest.Refused] 'set cli pager off' was ALLOWED on a platform whose paging command is another one.") }
     $ownExtra = Test-ReadOnlyCommand -Command 'get system status' -Rules (New-GuardRule -Name 'SelfTest.Extra' -ExactCommands @('get system status'))
     if ((-not $ownExtra.Allowed) -or ($ownExtra.Rule -cne 'Allow:Platform')) { $failures.Add("[SelfTest.Extra] an exact extra command should be allowed by the rule Allow:Platform, got $($ownExtra.Rule).") }
+    # Extra commands in the words of other vendors: reading ones are allowed as exact text, and ones that change a device,
+    # raise the privilege level or leave it are refused although the file lists them - also abbreviated, with a leading
+    # slash, or joined with a hyphen.
+    $readExtras = @('display version', 'display current-configuration', 'display saved-configuration', 'get system status', 'list interfaces', 'print status')
+    $badExtras = @('/system reboot', '/system/reset-configuration', 'unconfigure switch all', 'disable port 1', 'reboot-now', 'exe reboot', 'rese', 'sav', 'system-view', 'sys',
+        'super', 'create vlan 5', 'diagnose sys kill 1', 'display reset-reason', 'do show version', 'wr', 'copy a b', 'request restart', 'x', 'run show version', 'get router info ; reload')
+    $vendorRules = New-GuardRule -Name 'SelfTest.Extra' -ExactCommands @($readExtras + $badExtras)
+    foreach ($command in $readExtras) {
+        $verdict = Test-ReadOnlyCommand -Command $command -Rules $vendorRules
+        if ((-not $verdict.Allowed) -or ($verdict.Rule -cne 'Allow:Platform')) { $failures.Add("[SelfTest.Extra] a reading extra command should be allowed by the rule Allow:Platform: '$command' (got $($verdict.Rule)).") }
+    }
+    foreach ($command in $badExtras) {
+        if ((Test-ReadOnlyCommand -Command $command -Rules $vendorRules).Allowed) { $failures.Add("[SelfTest.Extra] an extra command that does not only read was ALLOWED because a file lists it: '$command'.") }
+    }
     return $failures.ToArray()
 }
 
@@ -3996,8 +4060,26 @@ function Resolve-RunPlan {
             }
             continue
         }
-        $deviceProfile = Resolve-DeviceProfile -Device $device -Settings $Settings
-        $rows = @(Get-PreflightRow -Device $device -Profile $deviceProfile -Activity $targeted.ToArray())
+        $platformSource = ''
+        foreach ($platformKey in @($script:PlatformTable.Keys)) { if ([string]$platformKey -ceq [string]$device.VendorProfile) { $platformSource = [string]$script:PlatformTable[$platformKey].Source } }
+        $deviceProfile = $null
+        $rows = @()
+        try {
+            $deviceProfile = Resolve-DeviceProfile -Device $device -Settings $Settings
+            $rows = @(Get-PreflightRow -Device $device -Profile $deviceProfile -Activity $targeted.ToArray())
+        }
+        catch {
+            # A platform that comes with the tool: a profile that cannot be built is a mistake in the settings, and the run
+            # stops as it always did. A platform file of your own must never stop the run: its device fails by itself.
+            if ($platformSource -cne 'Local') { throw }
+            $profileText = "The profile of this device could not be built from its platform file (platforms.local, platform '$([string]$device.VendorProfile)') and its overrides: $($_.Exception.Message)"
+            $allRows.Add([pscustomobject]@{ Device = $device.Name; Vendor = $device.VendorProfile; Scope = '(platform)'; Role = 'Platform'; Command = ''; Allowed = $false; Rule = 'PlatformInvalid'; Reason = $profileText })
+            foreach ($entry in $targeted) {
+                Write-ParentLog -Level 'ERROR' -EventName 'PlatformInvalid' -Message "Not contacted: $profileText" -DeviceName $device.Name -ActivityName $entry.Name -Data @{ platform = [string]$device.VendorProfile }
+                $blockedResults.Add((New-ActivityResult -Device $device -Activity $entry -Status 'Failed' -Message $profileText -ErrorCategory 'PlatformInvalid'))
+            }
+            continue
+        }
         foreach ($row in $rows) { $allRows.Add($row) }
 
         $sessionBlock = @($rows | Where-Object { ($_.Scope -eq '(session)') -and (-not $_.Allowed) } | Select-Object -First 1)
