@@ -115,7 +115,8 @@
         "Pattern": "%\\s*Invalid input",
         "Text": "Likely cause: the login does not have privilege level 15 (admin rights) on this switch."
       }
-    ]
+    ],
+    "MissingLine": "Likely cause: the login does not have privilege level 15 (admin rights) on this switch, which then shows only a few lines."
   },
   "ReportSummary": "Cisco",
   "Audit": "Cisco",

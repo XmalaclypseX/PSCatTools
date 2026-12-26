@@ -14,7 +14,7 @@
     {
       "Name": "CLI.Health",
       "Type": "Device.CLI.ReadOnlyCommands",
-      "Description": "Ordered read-only show commands, timestamped output per device.",
+      "Description": "Ordered read-only show commands, timestamped output per device. The commands are the set 'Health' of each platform file.",
       "Targets": {
         "Groups": [
           "Access-Switches",
@@ -22,54 +22,19 @@
           "Firewalls"
         ]
       },
-      "Commands": [
-        "show clock",
-        "show version",
-        "show inventory"
-      ],
-      "CommandsByVendor": {
-        "Cisco.NXOS": [
-          "show clock",
-          "show version",
-          "show module"
-        ],
-        "PaloAlto.PANOS": [
-          "show clock",
-          "show system info"
-        ]
-      },
+      "CommandSet": "Health",
       "CommandTimeoutSeconds": 120
     },
     {
       "Name": "CLI.DeviceAuthDiscovery",
       "Type": "Device.CLI.ReadOnlyCommands",
-      "Description": "Read-only discovery of device-side AAA / view / role state backing the read-only guardrail (no username lines are collected, to avoid password hashes).",
+      "Description": "Read-only discovery of device-side AAA / view / role state backing the read-only guardrail (no username lines are collected, to avoid password hashes). The commands are the set 'AuthDiscovery' of each platform file.",
       "Targets": {
         "Devices": [
           "*"
         ]
       },
-      "Commands": [
-        "show running-config | include ^aaa",
-        "show running-config | include ^parser view",
-        "show running-config | include ^tacacs",
-        "show running-config | include ^radius",
-        "show privilege",
-        "show parser view all"
-      ],
-      "CommandsByVendor": {
-        "Cisco.NXOS": [
-          "show role",
-          "show user-account",
-          "show running-config | include ^aaa",
-          "show running-config | include ^role",
-          "show running-config | include ^tacacs",
-          "show running-config | include ^radius"
-        ],
-        "PaloAlto.PANOS": [
-          "show admins"
-        ]
-      }
+      "CommandSet": "AuthDiscovery"
     },
     {
       "Name": "Report.ArpInterfaces",

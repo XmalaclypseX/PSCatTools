@@ -1447,16 +1447,20 @@ function Read-PSCatToolsPlatformFile {
         for ($i = 0; $i -lt $list.Count; $i++) { if (Test-PSCatToolsPlatformPattern -Pattern $list[$i] -Where ('{0}[{1}]' -f $listName, $i) -Problems $problems) { $kept.Add([string]$list[$i]) } }
         $patternLists[$listName] = [string[]]$kept.ToArray()
     }
-    $hints = [ordered]@{ RejectedCommand = ''; RejectedNotes = @() }
+    # Hints are words for the person who reads a failure: RejectedCommand (the device rejected a command), RejectedNotes (a
+    # likely cause, added when the rejection matches a pattern), CutOff (a capture that does not finish as Backup.Complete
+    # says) and MissingLine (a capture without a line of Backup.RequiredLines). The tool has plain words of its own for each.
+    $hints = [ordered]@{ RejectedCommand = ''; RejectedNotes = @(); CutOff = ''; MissingLine = '' }
     $hintsRaw = Get-PSCatToolsPlatformValue -Table $document -Name 'Hints'
     if ($null -ne $hintsRaw) {
         if ($hintsRaw -isnot [System.Collections.IDictionary]) { $problems.Add('Hints must be a JSON object.') }
         else {
-            Test-PSCatToolsPlatformKey -Table $hintsRaw -Allowed @('RejectedCommand', 'RejectedNotes') -Where 'Hints' -Problems $problems
-            $rejected = Get-PSCatToolsPlatformValue -Table $hintsRaw -Name 'RejectedCommand'
-            if ($null -ne $rejected) {
-                if (($rejected -isnot [string]) -or [string]::IsNullOrWhiteSpace($rejected) -or ($rejected.Length -gt 600) -or ($rejected -cmatch '[\x00-\x1F\x7F]')) { $problems.Add('Hints.RejectedCommand must be one line of text, at most 600 characters.') }
-                else { $hints['RejectedCommand'] = $rejected }
+            Test-PSCatToolsPlatformKey -Table $hintsRaw -Allowed @('RejectedCommand', 'RejectedNotes', 'CutOff', 'MissingLine') -Where 'Hints' -Problems $problems
+            foreach ($hintName in 'RejectedCommand', 'CutOff', 'MissingLine') {
+                $hintText = Get-PSCatToolsPlatformValue -Table $hintsRaw -Name $hintName
+                if ($null -eq $hintText) { continue }
+                if (($hintText -isnot [string]) -or [string]::IsNullOrWhiteSpace($hintText) -or ($hintText.Length -gt 600) -or ($hintText -cmatch '[\x00-\x1F\x7F]')) { $problems.Add("Hints.$hintName must be one line of text, at most 600 characters.") }
+                else { $hints[$hintName] = $hintText }
             }
             $notesRaw = Get-PSCatToolsPlatformValue -Table $hintsRaw -Name 'RejectedNotes'
             if ($null -ne $notesRaw) {

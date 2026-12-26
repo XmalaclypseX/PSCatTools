@@ -47,10 +47,14 @@ BeforeAll {
                 'show config running', 'show system info', 'show arp all', 'show mac all', 'show interface all', 'show lldp neighbors all', 'show admins',
                 'enable', 'Enable', 'en', 'terminal length 0', 'TERMINAL LENGTH 0', 'Terminal Length 0', 'exit', 'EXIT', 'logout', 'quit', 'end',
                 'get system status', 'display current-configuration', 'show full-configuration', 'show module', 'show role', 'show user-account', 'show users', 'show privilege', 'show parser view all')) { $list.Add($command) }
-        foreach ($job in @(Get-TestActivity)) {
-            foreach ($command in @($job.Commands)) { $list.Add([string]$command) }
-            foreach ($vendor in @($job.CommandsByVendor.Keys | Sort-Object)) { foreach ($command in @($job.CommandsByVendor[$vendor])) { $list.Add([string]$command) } }
-        }
+        # the commands of the sample jobs of 1.0.1, job by job (a fixed list: the sample file may change, this list may not)
+        foreach ($command in @(
+                'show clock', 'show version', 'show inventory', 'show clock',
+                'show version', 'show module', 'show clock', 'show system info',
+                'show running-config | include ^aaa', 'show running-config | include ^parser view', 'show running-config | include ^tacacs', 'show running-config | include ^radius',
+                'show privilege', 'show parser view all', 'show role', 'show user-account',
+                'show running-config | include ^aaa', 'show running-config | include ^role', 'show running-config | include ^tacacs', 'show running-config | include ^radius',
+                'show admins')) { $list.Add($command) }
         return [string[]]$list.ToArray()
     }
 

@@ -230,10 +230,20 @@ Describe 'run output: warnings, time stamps and hints' {
     }
 
     It 'adds the likely cause to an "Invalid input" answer, and to nothing else' {
-        Get-RejectedCommandNote -ErrorLine "% Invalid input detected at '^' marker." | Should -Match 'privilege level 15'
-        Get-RejectedCommandNote -ErrorLine '% Incomplete command.' | Should -Be ''
-        Get-RejectedCommandNote -ErrorLine '' | Should -Be ''
-        $script:Tool | Should -Match 'Get-RejectedCommandNote -ErrorLine \(\[string\]\$captured\.ErrorLine\)'
+        # the note is in the platform files of the Cisco platforms (Hints.RejectedNotes); a firewall has none
+        Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
+        $platforms = @(Get-PSCatToolsPlatform -ToolRoot (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path)
+        foreach ($name in 'Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS') {
+            $notes = @(@($platforms | Where-Object Name -eq $name)[0].Definition['Hints']['RejectedNotes'])
+            Get-RejectedCommandNote -ErrorLine "% Invalid input detected at '^' marker." -Note $notes | Should -Be ' Likely cause: the login does not have privilege level 15 (admin rights) on this switch.'
+            Get-RejectedCommandNote -ErrorLine '% Incomplete command.' -Note $notes | Should -Be ''
+            Get-RejectedCommandNote -ErrorLine '' -Note $notes | Should -Be ''
+        }
+        $firewall = @(@($platforms | Where-Object Name -eq 'PaloAlto.PANOS')[0].Definition['Hints']['RejectedNotes'])
+        Get-RejectedCommandNote -ErrorLine "% Invalid input detected at '^' marker." -Note $firewall | Should -Be ''
+        Get-RejectedCommandNote -ErrorLine "% Invalid input detected at '^' marker." | Should -Be ''
+        Get-RejectedCommandNote -ErrorLine 'x' -Note @([pscustomobject]@{ Pattern = '(['; Text = 'never' }) | Should -Be ''
+        $script:Tool | Should -Match 'Get-RejectedCommandNote -ErrorLine \(\[string\]\$captured\.ErrorLine\) -Note @\(\$Ctx\.Profile\.RejectedNotes\)'
     }
 
     It 'stamps the safety copies of the setup in local time' {
@@ -308,17 +318,30 @@ Describe 'PAN-OS as a platform' {
         @{ Prompt = 'john@corp.example@FW-2>'; Name = 'FW-2'; Level = '>' }, @{ Prompt = 'dom\john@FW-2(passive)>'; Name = 'FW-2'; Level = '>' }
         @{ Prompt = 'SW-1#'; Name = 'SW-1'; Level = '#' }, @{ Prompt = 'SW-1(config)#'; Name = 'SW-1'; Level = '#' }, @{ Prompt = 'SW-1>'; Name = 'SW-1'; Level = '>' }
     ) {
-        $info = Get-PromptHostname -CleanText ("Last login: x`n`n" + $Prompt) -AllowUserPrefix $true
+        $info = Get-PromptHostname -CleanText ("Last login: x`n`n" + $Prompt) -PromptRegex ([regex]::new($script:Fw.PromptAnyPattern))
         $info.Hostname | Should -BeExactly $Name
         $info.Level | Should -BeExactly $Level
+        $info.Text | Should -BeExactly $Prompt.Trim()
     }
     It 'takes no prompt from <Text>' -ForEach @(@{ Text = '@host>' }, @{ Text = 'admin@>' }, @{ Text = 'Password:' }, @{ Text = 'a b@host>' }) {
-        Get-PromptHostname -CleanText $Text -AllowUserPrefix $true | Should -BeNullOrEmpty
+        Get-PromptHostname -CleanText $Text -PromptRegex ([regex]::new($script:Fw.PromptAnyPattern)) | Should -BeNullOrEmpty
     }
     It 'accepts the user part on PAN-OS only: a Cisco session does not take user@host for a prompt' {
-        Get-PromptHostname -CleanText 'noc@example.com#' | Should -BeNullOrEmpty
-        Get-PromptHostname -CleanText 'admin@FW-LAB-1>' | Should -BeNullOrEmpty
-        (Get-PromptHostname -CleanText 'SW-1#').Hostname | Should -BeExactly 'SW-1'
+        $cisco = [regex]::new($script:Ios.PromptAnyPattern)
+        Get-PromptHostname -CleanText 'noc@example.com#' -PromptRegex $cisco | Should -BeNullOrEmpty
+        Get-PromptHostname -CleanText 'admin@FW-LAB-1>' -PromptRegex $cisco | Should -BeNullOrEmpty
+        (Get-PromptHostname -CleanText 'SW-1#' -PromptRegex $cisco).Hostname | Should -BeExactly 'SW-1'
+    }
+    It 'waits for the prompt of one host with the same pattern text that the shared module builds' {
+        # the worker runspaces cannot call the module, so Open-DeviceSession puts the pattern together itself
+        foreach ($resolved in $script:Fw, $script:Ios) {
+            $inWorker = '(?m)' + '^(?:' + [string]$resolved.PromptPrefix + '(?:' + [regex]::Escape('fw.lab-1') + ')' + [string]$resolved.PromptSuffix + ')\s*\z'
+            $definition = $script:PlatformTable[[string]$resolved.Vendor].Definition
+            $inWorker | Should -BeExactly (Get-PSCatToolsPromptRegexText -Prefix $definition['Session']['PromptPrefix'] -Group $definition['Session']['PromptGroup'] -Suffix $definition['Session']['PromptSuffix'] -Hostname 'fw.lab-1')
+        }
+        $script:Tool2 = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/Invoke-PSCatToolsReadOnly.ps1'))
+        $script:Tool2.Contains("`$hostPromptBody = '^(?:' + [string]`$Ctx.Profile.PromptPrefix + '(?:' + [regex]::Escape(`$promptInfo.Hostname) + ')' + [string]`$Ctx.Profile.PromptSuffix + ')\s*\z'") | Should -BeTrue
+        $script:Tool2.Contains("`$Ctx.PromptRegex = [regex]::new('(?m)' + `$hostPromptBody, `$noOption, `$patternLimit)") | Should -BeTrue
     }
     It 'masks PAN-OS secret lines in a diff and in a shown line' {
         foreach ($fn in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -eq 'Hide-DiffSecret' }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
@@ -347,13 +370,18 @@ Describe 'PAN-OS as a platform' {
         Test-PSCatToolsPanosConfig -Text '' | Should -BeFalse
     }
     It 'offers the platform in the menu, the setup, the prerequisite check and the sample jobs' {
-        foreach ($file in 'Manage-PSCatToolsDevices.ps1', 'Initialize-PSCatTools.ps1', 'Get-PSCatToolsPrereqs.ps1', 'Invoke-PSCatToolsReadOnly.ps1') {
+        foreach ($file in 'Manage-PSCatToolsDevices.ps1', 'Initialize-PSCatTools.ps1', 'Get-PSCatToolsPrereqs.ps1') {
             [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot "../src/$file")) | Should -Match "'Cisco\.NXOS', 'PaloAlto\.PANOS'" -Because $file
         }
+        # the sample command jobs name a command set, and the platform file of the firewall has a list for each of them
         $jobs = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/activities.json')))
-        foreach ($job in @($jobs.Activities | Where-Object { $_.Type -eq 'Device.CLI.ReadOnlyCommands' })) {
-            @($job.CommandsByVendor.'PaloAlto.PANOS').Count | Should -BeGreaterThan 0 -Because $job.Name
-            foreach ($command in @($job.CommandsByVendor.'PaloAlto.PANOS')) { (Test-ReadOnlyCommand -Command $command -VendorProfile 'PaloAlto.PANOS').Allowed | Should -BeTrue -Because $command }
+        $commandJobs = @($jobs.Activities | Where-Object { $_.Type -eq 'Device.CLI.ReadOnlyCommands' })
+        $commandJobs.Count | Should -Be 2
+        foreach ($job in $commandJobs) {
+            $job.CommandSet | Should -Not -BeNullOrEmpty -Because $job.Name
+            $commands = @($script:Fw.CommandSets[[string]$job.CommandSet])
+            $commands.Count | Should -BeGreaterThan 0 -Because $job.Name
+            foreach ($command in $commands) { (Test-ReadOnlyCommand -Command $command -VendorProfile 'PaloAlto.PANOS').Allowed | Should -BeTrue -Because $command }
         }
     }
 }
@@ -486,7 +514,7 @@ Describe 'PAN-OS completeness, the file check and the key question' {
     BeforeAll {
         $toolPath = Join-Path $PSScriptRoot '../src/Invoke-PSCatToolsReadOnly.ps1'
         $toolAst = [System.Management.Automation.Language.Parser]::ParseFile($toolPath, [ref]$null, [ref]$null)
-        foreach ($fn in $toolAst.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Get-PanosConfigShape', 'Get-ErrorHint' }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
+        foreach ($fn in $toolAst.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'Get-BraceBlockShape', 'Get-ErrorHint' }, $true)) { . ([scriptblock]::Create($fn.Extent.Text)) }
         Import-Module (Join-Path $PSScriptRoot '../src/PSCatTools.Common.psm1') -Force
         $script:Tool5 = [System.IO.File]::ReadAllText($toolPath)
         $script:Menu5 = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot '../src/Manage-PSCatToolsDevices.ps1'))
@@ -503,46 +531,53 @@ Describe 'PAN-OS completeness, the file check and the key question' {
 
     Context 'the shape the backup step looks at' {
         It 'takes a text that starts with config { and ends with its closing brace as complete' {
-            $shape = Get-PanosConfigShape -Text $script:Good
+            $shape = Get-BraceBlockShape -Text $script:Good -FirstLine 'config {'
             $shape.Known | Should -BeTrue
             $shape.EndsClosed | Should -BeTrue
             $shape.Balanced | Should -BeTrue
             $shape.Opened | Should -Be $shape.Closed
         }
         It 'takes the same text with Windows line ends and blank lines at the end the same way' {
-            $shape = Get-PanosConfigShape -Text (($script:Good -replace "`n", "`r`n") + "`r`n`r`n")
+            $shape = Get-BraceBlockShape -Text (($script:Good -replace "`n", "`r`n") + "`r`n`r`n") -FirstLine 'config {'
             ($shape.Known -and $shape.EndsClosed -and $shape.Balanced) | Should -BeTrue
         }
         It 'sees a capture that was cut off' {
-            $shape = Get-PanosConfigShape -Text $script:Cut
+            $shape = Get-BraceBlockShape -Text $script:Cut -FirstLine 'config {'
             $shape.Known | Should -BeTrue
             $shape.EndsClosed | Should -BeFalse
         }
         It 'still sees a cut-off capture when a stray line stands in front of config {' {
-            $shape = Get-PanosConfigShape -Text ("Warning: something`n" + $script:Cut)
+            $shape = Get-BraceBlockShape -Text ("Warning: something`n" + $script:Cut) -FirstLine 'config {'
             $shape.Known | Should -BeTrue
             $shape.EndsClosed | Should -BeFalse
             (@((Get-PSCatToolsPanosFileCheck -Text ("Warning: something`n" + $script:Cut)).Problems) -join ' ') | Should -Match 'cut off'
         }
         It 'does not judge another format, or an empty text' {
-            (Get-PanosConfigShape -Text "<config version=`"11.1.0`">`n</config>").Known | Should -BeFalse
-            (Get-PanosConfigShape -Text '').Known | Should -BeFalse
-            (Get-PanosConfigShape -Text $null).Known | Should -BeFalse
+            (Get-BraceBlockShape -Text "<config version=`"11.1.0`">`n</config>" -FirstLine 'config {').Known | Should -BeFalse
+            (Get-BraceBlockShape -Text '' -FirstLine 'config {').Known | Should -BeFalse
+            (Get-BraceBlockShape -Text $null -FirstLine 'config {').Known | Should -BeFalse
+        }
+        It 'judges every text when the platform file names no first line, except an empty one' {
+            (Get-BraceBlockShape -Text "system {`n  host-name x;`n}`n").Known | Should -BeTrue
+            (Get-BraceBlockShape -Text "system {`n  host-name x;`n}`n").EndsClosed | Should -BeTrue
+            (Get-BraceBlockShape -Text "system {`n  host-name x;`n").EndsClosed | Should -BeFalse
+            (Get-BraceBlockShape -Text '').Known | Should -BeFalse
         }
         It 'calls a banner line that looks like a block start unbalanced, not cut off' {
-            $shape = Get-PanosConfigShape -Text "config {`n  login-banner `"Authorised users only {`n  second line`";`n}`n"
+            $shape = Get-BraceBlockShape -Text "config {`n  login-banner `"Authorised users only {`n  second line`";`n}`n" -FirstLine 'config {'
             $shape.EndsClosed | Should -BeTrue
             $shape.Balanced | Should -BeFalse
         }
         It 'refuses only the cut-off capture; a brace count that is off, or another format, is logged and stored' {
-            $step = [regex]::Match($script:Tool5, '(?s)\$shape = Get-PanosConfigShape -Text \$text.*?if \(\[string\]\$Ctx\.Device\.VendorProfile -in @\(''Cisco\.IOS'', ''Cisco\.IOSXE''\)\)').Value
+            $step = [regex]::Match($script:Tool5, '(?s)\$shape = Get-BraceBlockShape -Text \$text -FirstLine \$completeValue.*?elseif \(\$completeType -ceq ''LastLine''\)').Value
             $step.Length | Should -BeGreaterThan 200
-            [regex]::Matches($step, '\$incomplete = ').Count | Should -Be 1
-            $step | Should -Match '(?s)if \(\$shape\.Known -and \(-not \$shape\.EndsClosed\)\) \{\s+\$incomplete = '
+            # two wordings of the one refusal (with and without a first line), and nothing else refuses
+            [regex]::Matches($step, '\$incomplete = ').Count | Should -Be 2
+            $step | Should -Match '(?s)if \(\$shape\.Known -and \(-not \$shape\.EndsClosed\)\) \{\s+if \(\$completeValue\.Length -gt 0\) \{ \$incomplete = '
             [regex]::Matches($step, 'Add-LogEntry ').Count | Should -Be 2
         }
         It 'is one of the functions the worker runspaces get' {
-            $script:Tool5 | Should -Match "'Get-RejectedCommandNote', 'Get-PanosConfigShape'"
+            $script:Tool5 | Should -Match "'Get-RejectedCommandNote', 'Get-BraceBlockShape'"
         }
     }
 
@@ -591,10 +626,15 @@ Describe 'PAN-OS completeness, the file check and the key question' {
 
     Context 'hints and wording' {
         It 'gives a firewall its own hint for a refused command' {
-            Get-ErrorHint -Category 'DeviceError' -Device ([pscustomobject]@{ VendorProfile = 'PaloAlto.PANOS' }) | Should -Match 'firewall'
-            Get-ErrorHint -Category 'DeviceError' -Device ([pscustomobject]@{ VendorProfile = 'PaloAlto.PANOS' }) | Should -Not -Match 'privilege level 15'
-            Get-ErrorHint -Category 'DeviceError' -Device ([pscustomobject]@{ VendorProfile = 'Cisco.IOS' }) | Should -Match 'privilege level 15'
-            Get-ErrorHint -Category 'DeviceError' -Device ([pscustomobject]@{ Name = 'x' }) | Should -Match 'privilege level 15'
+            # the words are in the platform file (Hints.RejectedCommand) and travel with the device entry
+            $platforms = @(Get-PSCatToolsPlatform -ToolRoot (Resolve-Path (Join-Path $PSScriptRoot '../src')).Path)
+            $firewallHint = [string]@($platforms | Where-Object Name -eq 'PaloAlto.PANOS')[0].Definition['Hints']['RejectedCommand']
+            $switchHint = [string]@($platforms | Where-Object Name -eq 'Cisco.IOS')[0].Definition['Hints']['RejectedCommand']
+            Get-ErrorHint -Category 'DeviceError' -Device ([pscustomobject]@{ VendorProfile = 'PaloAlto.PANOS'; RejectedCommandHint = $firewallHint }) | Should -Match 'firewall'
+            Get-ErrorHint -Category 'DeviceError' -Device ([pscustomobject]@{ VendorProfile = 'PaloAlto.PANOS'; RejectedCommandHint = $firewallHint }) | Should -Not -Match 'privilege level 15'
+            Get-ErrorHint -Category 'DeviceError' -Device ([pscustomobject]@{ VendorProfile = 'Cisco.IOS'; RejectedCommandHint = $switchHint }) | Should -Match 'privilege level 15'
+            # a device entry without words of its platform gets plain ones that fit any device
+            Get-ErrorHint -Category 'DeviceError' -Device ([pscustomobject]@{ Name = 'x' }) | Should -Be 'The device rejected a command. Check that the command exists in this version of its software (change it per device with ProfileOverrides) and that the account may run it.'
         }
         It 'says device where a firewall may be meant' {
             $script:Tool5 | Should -Match 'device\(s\); one line appears as each one finishes'

@@ -154,7 +154,6 @@ $script:ToolVersion       = '1.0.1'
 $script:AdHocActivityName = 'AdHoc'   # the built-in activity that -Command runs as
 $script:SafeNameRegex     = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'   # use with -cmatch (ASCII only, no trailing dot, max 64)
 $script:ReservedNameRegex = '^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)'          # Windows reserved device names (case-insensitive)
-$script:KnownVendors      = @('Cisco.IOS', 'Cisco.IOSXE', 'Cisco.NXOS', 'PaloAlto.PANOS')
 $script:KnownActivityTypes = @('Device.Backup.RunningConfig', 'Device.CLI.ReadOnlyCommands', 'Device.Report')
 $script:KnownReportItems  = @('Version', 'Inventory', 'Arp', 'Mac', 'Interfaces', 'Neighbors')
 $script:SuccessStatuses   = @('Succeeded', 'Changed', 'Unchanged', 'FirstBackup')
@@ -636,7 +635,7 @@ function Get-Settings {
     foreach ($topKey in @($loaded.Keys)) { if ([string]$topKey -ieq 'Profiles') { $loadedProfiles = $loaded[$topKey] } }
     if ($loadedProfiles -is [System.Collections.IDictionary]) {
         foreach ($profileKey in @($loadedProfiles.Keys)) {
-            if ($script:KnownVendors -cnotcontains [string]$profileKey) { $errors.Add("settings Profiles has an unknown vendor key '$profileKey' (known: $($script:KnownVendors -join ', '); the name is case-sensitive).") }
+            if (@(Get-PlatformName) -cnotcontains [string]$profileKey) { $errors.Add("settings Profiles has an unknown vendor key '$profileKey' (known: $(@(Get-PlatformName) -join ', '); the name is case-sensitive).") }
         }
     }
 
@@ -780,8 +779,8 @@ function Get-Inventory {
         if ($name -ieq 'Reports') { $errors.Add("Device '$name': this name is taken by the folder for the HTML reports under OutputRoot. Give the device another name.") }
         if ([string]::IsNullOrWhiteSpace($address)) { $errors.Add("Device '$name': Address is required.") }
         elseif ((-not (Test-HasPlaceholder -Value $address)) -and ($address -notmatch '^[A-Za-z0-9][A-Za-z0-9._:\[\]%-]*\z')) { $errors.Add("Device '$name': Address '$address' is not a plausible hostname or IP address.") }
-        $vendorSpelling = @($script:KnownVendors | Where-Object { $_ -ieq $vendor })
-        if ($vendorSpelling.Count -eq 0) { $errors.Add("Device '$name': VendorProfile '$vendor' must be one of: $($script:KnownVendors -join ', ').") }
+        $vendorSpelling = @(Get-PlatformName | Where-Object { $_ -ieq $vendor })
+        if ($vendorSpelling.Count -eq 0) { $errors.Add("Device '$name': VendorProfile '$vendor' must be one of: $(@(Get-PlatformName) -join ', ').") }
         else { $vendor = [string]$vendorSpelling[0] }   # the platform checks further on compare case-sensitively
         if (-not [int]::TryParse($portText, [ref]$port) -or $port -lt 1 -or $port -gt 65535) { $errors.Add("Device '$name': Port '$portText' is invalid.") }
         if ([string]::IsNullOrWhiteSpace($credential)) { $errors.Add("Device '$name': CredentialSecretName is required.") }
@@ -805,6 +804,7 @@ function Get-Inventory {
                 Enabled              = $enabled
                 ProfileOverrides     = $overrides
                 Groups               = @()
+                RejectedCommandHint  = (Get-PlatformRejectedHint -Vendor $vendor)   # what to say when the device rejects a command (from the platform file)
             })
     }
     $groupMap = @{}
@@ -845,7 +845,7 @@ function Get-Activities {
     foreach ($entry in @(Get-ConfigValue -Table $document -Name 'Activities')) {
         $name = [string](Get-ConfigValue -Table $entry -Name 'Name' -Default '')
         $type = [string](Get-ConfigValue -Table $entry -Name 'Type' -Default '')
-        Test-AllowedKey -Table $entry -Allowed @('Name', 'Type', 'Description', 'Targets', 'Commands', 'CommandsByVendor', 'Items', 'IncludeStartupConfig', 'CommandTimeoutSeconds') -Where "activities.json activity '$name'" -Errors $errors
+        Test-AllowedKey -Table $entry -Allowed @('Name', 'Type', 'Description', 'Targets', 'Commands', 'CommandsByVendor', 'CommandSet', 'Items', 'IncludeStartupConfig', 'CommandTimeoutSeconds') -Where "activities.json activity '$name'" -Errors $errors
         if (-not (Test-SafeName -Name $name)) { $errors.Add("Activity name '$name' is invalid."); continue }
         if ($seen.ContainsKey($name.ToLowerInvariant())) { $errors.Add("Duplicate activity name '$name'."); continue }
         $seen[$name.ToLowerInvariant()] = $true
@@ -861,14 +861,22 @@ function Get-Activities {
         $byVendorRaw = Get-ConfigValue -Table $entry -Name 'CommandsByVendor' -Default @{}
         if ($byVendorRaw -is [System.Collections.IDictionary]) {
             foreach ($vendorKey in @($byVendorRaw.Keys)) {
-                if ([string]$vendorKey -notin $script:KnownVendors) { $errors.Add("Activity '$name': CommandsByVendor key '$vendorKey' is not a known VendorProfile."); continue }
+                if ([string]$vendorKey -notin @(Get-PlatformName)) { $errors.Add("Activity '$name': CommandsByVendor key '$vendorKey' is not a known VendorProfile."); continue }
                 $byVendor[[string]$vendorKey] = @(@($byVendorRaw[$vendorKey]) | ForEach-Object { [string]$_ })
                 if (@($byVendor[[string]$vendorKey]).Count -eq 0) { $errors.Add("Activity '$name': CommandsByVendor '$vendorKey' lists no command. A device of that platform would report success without having been asked anything. List at least one command, or remove the key.") }
             }
         }
         $items = @(@(Get-ConfigValue -Table $entry -Name 'Items') | ForEach-Object { [string]$_ })
-        if ($type -eq 'Device.CLI.ReadOnlyCommands' -and ($commands.Count -eq 0) -and ($byVendor.Count -eq 0)) {
-            $errors.Add("Activity '$name': Commands (or CommandsByVendor) is required for $type.")
+        # CommandSet names a command list that each platform file can define (CommandSets). A device whose platform has that
+        # set gets its commands; CommandsByVendor of this job comes first, Commands is what the others get.
+        $commandSet = ''
+        $commandSetRaw = Get-ConfigValue -Table $entry -Name 'CommandSet'
+        if ($null -ne $commandSetRaw) {
+            if (($commandSetRaw -isnot [string]) -or (-not (Test-SafeName -Name $commandSetRaw))) { $errors.Add("Activity '$name': CommandSet must be the plain name of a command set in the platform files (for example 'Health').") }
+            else { $commandSet = [string]$commandSetRaw }
+        }
+        if ($type -eq 'Device.CLI.ReadOnlyCommands' -and ($commands.Count -eq 0) -and ($byVendor.Count -eq 0) -and ($commandSet.Length -eq 0)) {
+            $errors.Add("Activity '$name': Commands (or CommandsByVendor, or CommandSet) is required for $type.")
         }
         if ($type -eq 'Device.Report') {
             if ($items.Count -eq 0) { $items = @($script:KnownReportItems) }
@@ -897,6 +905,7 @@ function Get-Activities {
                 IncludeStartupConfig  = $includeStartup
                 Commands              = @($commands)
                 CommandsByVendor      = $byVendor
+                CommandSet            = $commandSet
                 Items                 = @($items)
                 CommandTimeoutSeconds = $timeout
             })
@@ -969,20 +978,48 @@ function Get-BuiltInProfiles {
     return $profiles
 }
 
+function Get-PlatformName {
+    # The names a VendorProfile can have: one per platform file, in alphabetical order.
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param()
+    return [string[]]@($script:PlatformTable.Keys | ForEach-Object { [string]$_ } | Sort-Object)
+}
+
+function Get-PlatformRejectedHint {
+    # What the platform file says to do when the device rejects a command ('' when it says nothing, or for an unknown name).
+    [CmdletBinding()]
+    [OutputType([string])]
+    param([AllowEmptyString()][string]$Vendor)
+    foreach ($name in @($script:PlatformTable.Keys)) {
+        if ([string]$name -ceq $Vendor) {
+            $record = $script:PlatformTable[$name]
+            if ($null -ne $record.Definition) { return [string]$record.Definition['Hints']['RejectedCommand'] }
+        }
+    }
+    return ''
+}
+
 function Resolve-DeviceProfile {
-    # Layering: built-in profile -> settings.json Profiles.<VendorProfile> -> inventory ProfileOverrides (per device).
-    # AllowedReadOnlyPatterns / BlockedCommandPatterns are fixed in code and cannot be overridden (rejected, not ignored).
+    # Layering: platform file -> settings.json Profiles.<VendorProfile> -> inventory ProfileOverrides (per device).
+    # The values a platform file alone decides (prompts, how a complete configuration is recognised, command sets, hints)
+    # are taken from the file as they are. AllowedReadOnlyPatterns / BlockedCommandPatterns are fixed in code and cannot be
+    # overridden (rejected, not ignored).
     [CmdletBinding()]
     [OutputType([pscustomobject])]
     param(
         [Parameter(Mandatory = $true)]$Device,
         [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Settings
     )
-    $builtIn = Get-BuiltInProfiles
     $vendor = [string]$Device.VendorProfile
-    if (-not $builtIn.ContainsKey($vendor)) { throw "Device '$($Device.Name)': no built-in profile for '$vendor'." }
+    $platform = $null
+    foreach ($name in @($script:PlatformTable.Keys)) { if ([string]$name -ceq $vendor) { $platform = $script:PlatformTable[$name] } }
+    if (($null -eq $platform) -or (-not $platform.Usable)) { throw "Device '$($Device.Name)': no built-in profile for '$vendor'." }
+    $definition = $platform.Definition
+    $base = ConvertTo-BaseProfile -Definition $definition
+    $extraCommands = [string[]]@($definition['ExtraReadOnlyCommands'])
 
-    $merged = Merge-ConfigTable -Base $builtIn[$vendor] -Override $null
+    $merged = Merge-ConfigTable -Base $base -Override $null
     $settingsLayer = Get-ConfigValue -Table $Settings['Profiles'] -Name $vendor
     foreach ($layer in @($settingsLayer, $Device.ProfileOverrides)) {
         if ($layer -is [System.Collections.IDictionary]) {
@@ -990,8 +1027,8 @@ function Resolve-DeviceProfile {
                 if ([string]$key -in @('AllowedReadOnlyPatterns', 'BlockedCommandPatterns')) {
                     throw "Device '$($Device.Name)': profile key '$key' is fixed in code and cannot be overridden."
                 }
-                if (@($builtIn[$vendor].Keys | Where-Object { [string]$_ -ieq [string]$key }).Count -eq 0) {
-                    throw "Device '$($Device.Name)': unknown profile key '$key' (known: $((@($builtIn[$vendor].Keys) | Sort-Object) -join ', ')). A misspelled key would silently fall back to the built-in value."
+                if (@($base.Keys | Where-Object { [string]$_ -ieq [string]$key }).Count -eq 0) {
+                    throw "Device '$($Device.Name)': unknown profile key '$key' (known: $((@($base.Keys) | Sort-Object) -join ', ')). A misspelled key would silently fall back to the built-in value."
                 }
             }
             $merged = Merge-ConfigTable -Base $merged -Override $layer
@@ -1004,24 +1041,28 @@ function Resolve-DeviceProfile {
     $stringKeys = @('DisablePagingCommand', 'EnableCommand', 'RunningConfigCommand', 'StartupConfigCommand', 'ExitCommand')
     foreach ($key in $stringKeys) {
         $value = [string]$merged[$key]
-        # PAN-OS has no startup-config: an empty StartupConfigCommand means "none" there, and only there.
-        if (($key -ceq 'StartupConfigCommand') -and ($vendor -ceq 'PaloAlto.PANOS') -and ($value.Length -eq 0)) { continue }
+        # A platform without a startup configuration (its file names none): an empty StartupConfigCommand means "none" there, and only there.
+        if (($key -ceq 'StartupConfigCommand') -and (([string]$base['StartupConfigCommand']).Length -eq 0) -and ($value.Length -eq 0)) { continue }
         if ([string]::IsNullOrWhiteSpace($value) -or ($value -match '[\r\n]')) { $errors.Add("profile value '$key' must be a non-empty single-line string.") }
     }
-    # Role validation: the session-control commands are fixed shapes and the config/report commands must be literal 'show' commands, so a
-    # profile override can never make the tool type 'exit', 'logout' or 'terminal ...' as a running-config/report command.
-    $pagingRule = @{ Pattern = '^terminal length 0\z'; Expect = "'terminal length 0'" }
-    if ($vendor -ceq 'PaloAlto.PANOS') { $pagingRule = @{ Pattern = '^set cli pager off\z'; Expect = "'set cli pager off'" } }
+    # Role validation: the session-control commands are fixed shapes and the config/report commands must be literal 'show' commands
+    # (or, on a platform whose file lists extra read-only commands, exactly one of those), so a profile override can never make the
+    # tool type 'exit', 'logout' or 'terminal ...' as a running-config/report command.
+    $pagingCommand = [string]$definition['Session']['PagingCommand']
+    $showExpect = 'a literal show command'
+    if ($extraCommands.Count -gt 0) { $showExpect = "a literal show command, or one of the extra commands of the platform file ($($extraCommands -join ', '))" }
     $roleRules = [ordered]@{
-        DisablePagingCommand = $pagingRule
-        EnableCommand        = @{ Pattern = '^enable\z'; Expect = "'enable'" }
-        ExitCommand          = @{ Pattern = '^(?:exit|logout)\z'; Expect = "'exit' or 'logout'" }
-        RunningConfigCommand = @{ Pattern = '^show\s+\S'; Expect = 'a literal show command' }
-        StartupConfigCommand = @{ Pattern = '^show\s+\S'; Expect = 'a literal show command' }
+        DisablePagingCommand = @{ Pattern = '^' + [regex]::Escape($pagingCommand) + '\z'; Expect = "'$pagingCommand'"; Show = $false }
+        EnableCommand        = @{ Pattern = '^enable\z'; Expect = "'enable'"; Show = $false }
+        ExitCommand          = @{ Pattern = '^(?:exit|logout)\z'; Expect = "'exit' or 'logout'"; Show = $false }
+        RunningConfigCommand = @{ Pattern = '^show\s+\S'; Expect = $showExpect; Show = $true }
+        StartupConfigCommand = @{ Pattern = '^show\s+\S'; Expect = $showExpect; Show = $true }
     }
     foreach ($roleKey in @($roleRules.Keys)) {
         $roleValue = [string]$merged[$roleKey]
-        if ((-not [string]::IsNullOrWhiteSpace($roleValue)) -and (-not [regex]::IsMatch($roleValue, [string]$roleRules[$roleKey].Pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase))) {
+        if ([string]::IsNullOrWhiteSpace($roleValue)) { continue }
+        if ([bool]$roleRules[$roleKey].Show -and ($extraCommands -ccontains $roleValue)) { continue }
+        if (-not [regex]::IsMatch($roleValue, [string]$roleRules[$roleKey].Pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
             $errors.Add("profile value '$roleKey' must be $($roleRules[$roleKey].Expect) (got '$roleValue').")
         }
     }
@@ -1039,8 +1080,9 @@ function Resolve-DeviceProfile {
         $reportMap[$canonical] = [string[]]@($reportSource[$key] | ForEach-Object { [string]$_ })
         if (@($reportMap[$canonical]).Count -eq 0) { $errors.Add("profile ReportCommands '$canonical' lists no command. The report would show that item as collected with nothing in it. List at least one show command.") }
         foreach ($reportCommand in @($reportMap[$canonical])) {
+            if ($extraCommands -ccontains $reportCommand) { continue }
             if (-not [regex]::IsMatch($reportCommand, '^show\s+\S', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
-                $errors.Add("profile ReportCommands '$canonical' entry '$reportCommand' must be a literal show command.")
+                $errors.Add("profile ReportCommands '$canonical' entry '$reportCommand' must be $showExpect.")
             }
         }
     }
@@ -1048,19 +1090,24 @@ function Resolve-DeviceProfile {
 
     $securitySettings = $Settings['Security']
     $allowEnableSetting = [bool](Get-ConfigValue -Table $securitySettings -Name 'AllowEnableForReadOnlyBackup' -Default $false)
-    $allowEnable = ($vendor -in @('Cisco.IOS', 'Cisco.IOSXE')) -and [bool]$merged['SupportsEnable'] -and $allowEnableSetting
+    # Raising a session with 'enable' is something only a platform file that comes with the tool can ask for.
+    $allowEnable = [bool]$definition['Session']['SupportsEnable'] -and [bool]$merged['SupportsEnable'] -and $allowEnableSetting
     $extraBlocked = [string[]]@(Get-ConfigValue -Table $securitySettings -Name 'AdditionalBlockedCommandPatterns' | ForEach-Object { [string]$_ })
     # The built-in pattern always applies. A pattern from the settings is added to it and cannot take it away: at run time
     # the pattern is tied to the end of the line, so a configured pattern that only matches the start of a prompt would
     # otherwise leave the tripwire blind.
-    $builtInTripwire = '\((?:conf|cfg|ca|dhcp|vlan)[^)]*\)#'
+    $builtInTripwire = Get-PSCatToolsConfigPromptPattern
     $tripwire = [string](Get-ConfigValue -Table $securitySettings -Name 'ConfigModePromptPattern' -Default $builtInTripwire)
     if ([string]::IsNullOrWhiteSpace($tripwire)) { $tripwire = $builtInTripwire }
     elseif ($tripwire -cne $builtInTripwire) { $tripwire = '(?:' + $tripwire + ')|' + $builtInTripwire }
-    # PAN-OS: the operational prompt ends in '>' and ANY prompt that ends in '#' is configuration mode ('admin@fw#',
-    # 'admin@fw(active)#'), so such a prompt trips the wire as well. Added in code; settings cannot take it away.
-    if ($vendor -ceq 'PaloAlto.PANOS') { $tripwire = '(?:' + $tripwire + ')|(?:^|\n)[\w.\-\\@]+@[\w.\-]+(?:\([^\)\r\n]*\))?#' }
+    # The pattern of the platform file is added as well, and the settings cannot take it away either. PAN-OS, for example:
+    # the operational prompt ends in '>' and ANY prompt that ends in '#' is configuration mode ('admin@fw#', 'admin@fw(active)#').
+    $platformTripwire = [string]$definition['Session']['ConfigModePromptPattern']
+    if ($platformTripwire.Length -gt 0) { $tripwire = '(?:' + $tripwire + ')|' + $platformTripwire }
 
+    $session = $definition['Session']
+    $commandSets = @{}
+    foreach ($setName in @($definition['CommandSets'].Keys)) { $commandSets[[string]$setName] = [string[]]@($definition['CommandSets'][$setName]) }
     return [pscustomobject]@{
         Vendor                  = $vendor
         DisablePagingCommand    = [string]$merged['DisablePagingCommand']
@@ -1075,6 +1122,21 @@ function Resolve-DeviceProfile {
         EnableEffective         = ($allowEnable -and -not [string]::IsNullOrWhiteSpace([string]$Device.EnableSecretName))
         ExtraBlockedPatterns    = $extraBlocked
         ConfigModePromptPattern = $tripwire
+        # ---- what the platform file alone decides (no layer above it changes these)
+        PromptAnyPattern        = (Get-PSCatToolsPromptRegexText -Prefix ([string]$session['PromptPrefix']) -Group ([string]$session['PromptGroup']) -Suffix ([string]$session['PromptSuffix']))
+        PromptPrefix            = [string]$session['PromptPrefix']
+        PromptSuffix            = [string]$session['PromptSuffix']
+        PromptLinePattern       = ('^\s*(?:' + [string]$session['PromptPattern'] + $(if ($platformTripwire.Length -gt 0) { '|' + $platformTripwire } else { '' }) + ')\s*\z')
+        UserExecPromptEnd       = [string]$session['UserExecPromptEnd']
+        CompleteType            = [string]$definition['Backup']['Complete']['Type']
+        CompleteValue           = [string]$definition['Backup']['Complete']['Value']
+        RequiredLines           = [string[]]@($definition['Backup']['RequiredLines'])
+        CutOffHint              = [string]$definition['Hints']['CutOff']
+        MissingLineHint         = [string]$definition['Hints']['MissingLine']
+        RejectedNotes           = @($definition['Hints']['RejectedNotes'])
+        ReportSummary           = [string]$definition['ReportSummary']
+        CommandSets             = $commandSets
+        ExtraReadOnlyCommands   = $extraCommands
     }
 }
 
@@ -1488,7 +1550,14 @@ function Get-ActivityCommandPlan {
         }
     }
     elseif ($Activity.Type -eq 'Device.CLI.ReadOnlyCommands') {
+        # Which list this device gets: the job's own list for its platform (CommandsByVendor), else the command set of that
+        # name in the platform file (CommandSet), else the job's general list (Commands).
         $commands = $Activity.Commands
+        $setName = ''
+        if ($null -ne $Activity.PSObject.Properties['CommandSet']) { $setName = [string]$Activity.CommandSet }
+        if (($setName.Length -gt 0) -and ($null -ne $Profile.PSObject.Properties['CommandSets'])) {
+            foreach ($knownSet in @($Profile.CommandSets.Keys)) { if ([string]$knownSet -ieq $setName) { $commands = $Profile.CommandSets[$knownSet] } }
+        }
         if ($Activity.CommandsByVendor.ContainsKey($Profile.Vendor)) { $commands = $Activity.CommandsByVendor[$Profile.Vendor] }
         $index = 0
         foreach ($command in $commands) {
@@ -1766,6 +1835,8 @@ function Read-ShellUntil {
             for ($lineIndex = $tailLines.Length - 1; $lineIndex -ge 0; $lineIndex--) {
                 if ($tailLines[$lineIndex].Trim().Length -eq 0) { continue }
                 if ([regex]::IsMatch($tailLines[$lineIndex], '^\s*[\w.\-\\@]+(?:\([^\)\r\n]*\))?[>#]\s*\z')) { $lastLine = $tailLines[$lineIndex] }
+                # the same for a prompt of another shape, as the platform file describes it (a normal or a configuration-mode prompt)
+                elseif (($null -ne $Ctx.PSObject.Properties['PromptLineRegex']) -and ($null -ne $Ctx.PromptLineRegex) -and $Ctx.PromptLineRegex.IsMatch($tailLines[$lineIndex])) { $lastLine = $tailLines[$lineIndex] }
                 break
             }
         }
@@ -1778,18 +1849,17 @@ function Read-ShellUntil {
 }
 
 function Get-PromptHostname {
+    # The host name in the last line of a text, when that line is a prompt of the platform (PromptRegex: the prompt pattern of
+    # the platform file, with its (?<host>...) group). Text is the prompt as the device printed it, without spaces around it.
     [CmdletBinding()]
     [OutputType([pscustomobject])]
-    param([AllowEmptyString()][string]$CleanText, [bool]$AllowUserPrefix = $false)
+    param([AllowEmptyString()][string]$CleanText, [Parameter(Mandatory = $true)][regex]$PromptRegex)
     $lines = @($CleanText.Split("`n") | Where-Object { $_.Trim().Length -gt 0 })
     if ($lines.Count -eq 0) { return $null }
     $last = $lines[$lines.Count - 1].Trim()
-    # PAN-OS prints 'user@host>' ; the user part is accepted for that platform only and may itself hold '@' or a backslash.
-    $prefix = ''
-    if ($AllowUserPrefix) { $prefix = '(?:[\w.\-\\@]+@)?' }
-    $match = [regex]::Match($last, '^' + $prefix + '([\w.\-]+)(?:\([^\)]*\))?([>#])$')
-    if (-not $match.Success) { return $null }
-    return [pscustomobject]@{ Hostname = $match.Groups[1].Value; Level = $match.Groups[2].Value }
+    $match = $PromptRegex.Match($last)
+    if ((-not $match.Success) -or (-not $match.Groups['host'].Success) -or ($match.Groups['host'].Length -eq 0)) { return $null }
+    return [pscustomobject]@{ Hostname = $match.Groups['host'].Value; Level = $last.Substring($last.Length - 1); Text = $last }
 }
 
 function Skip-CommandEcho {
@@ -1909,7 +1979,7 @@ function Invoke-DeviceCommand {
 }
 
 function Open-DeviceSession {
-    # Connect, learn the prompt, optionally elevate (IOS/IOS-XE only, gated), disable paging. Leaves Ctx.Stream/Ctx.Session set.
+    # Connect, learn the prompt, optionally elevate (only where the platform file and the settings allow it, gated), disable paging. Leaves Ctx.Stream/Ctx.Session set.
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]$Ctx,
@@ -1939,20 +2009,24 @@ function Open-DeviceSession {
     $Ctx.Stream = New-SSHShellStream -SSHSession $Ctx.Session -Columns ([int]$ssh['Columns']) -Rows ([int]$ssh['Rows']) -BufferSize ([int]$ssh['ShellBufferSize']) -ErrorAction Stop
     if ($null -eq $Ctx.Stream) { throw 'New-SSHShellStream returned no stream.' }
 
-    $isPanos = ([string]$Ctx.Device.VendorProfile -ceq 'PaloAlto.PANOS')
-    $userPrefix = ''
-    if ($isPanos) { $userPrefix = '(?:[\w.\-\\@]+@)?' }
-    $genericPrompt = [regex]::new('(?m)^' + $userPrefix + '[\w.\-]+(?:\([^\)\r\n]*\))?[>#]\s*\z')
+    # The prompt comes from the platform file: first any prompt of the platform, then, once the host name is known, exactly
+    # the prompt of this host (the name as fixed text in the place of the (?<host>...) group). A pattern that cannot finish
+    # within 2 seconds ends the session instead of holding it.
+    $patternLimit = [timespan]::FromSeconds(2)
+    $noOption = [System.Text.RegularExpressions.RegexOptions]::None
+    $genericPrompt = [regex]::new([string]$Ctx.Profile.PromptAnyPattern, $noOption, $patternLimit)
     $loginTimeout = [int]$throttle['LoginTimeoutSeconds']
     $banner = Read-ShellUntil -Ctx $Ctx -EndPattern $genericPrompt -TimeoutSeconds $loginTimeout -ActivityName '(login)'
-    $promptInfo = Get-PromptHostname -CleanText $banner -AllowUserPrefix $isPanos
+    $promptInfo = Get-PromptHostname -CleanText $banner -PromptRegex $genericPrompt
+    $hostPromptBody = ''
     if ($null -eq $promptInfo) {
         $Ctx.PromptRegex = $genericPrompt
         Add-LogEntry -Buffer $Ctx.Log -Level 'WARN' -EventName 'PromptNotLearned' -Message 'Could not learn the device hostname prompt; using the generic prompt pattern.' -DeviceName $Ctx.Device.Name
         Add-LogEntry -Buffer $Ctx.Log -Level 'WARN' -EventName 'FolderNameFallback' -Message "Hostname unknown; backup and output folders use the inventory name '$($Ctx.Device.Name)'." -DeviceName $Ctx.Device.Name
     }
     else {
-        $Ctx.PromptRegex = [regex]::new('(?m)^' + $userPrefix + [regex]::Escape($promptInfo.Hostname) + '(?:\([^\)\r\n]*\))?[>#]\s*\z')
+        $hostPromptBody = '^(?:' + [string]$Ctx.Profile.PromptPrefix + '(?:' + [regex]::Escape($promptInfo.Hostname) + ')' + [string]$Ctx.Profile.PromptSuffix + ')\s*\z'
+        $Ctx.PromptRegex = [regex]::new('(?m)' + $hostPromptBody, $noOption, $patternLimit)
         Add-LogEntry -Buffer $Ctx.Log -Level 'INFO' -EventName 'PromptLearned' -Message "Prompt learned for host '$($promptInfo.Hostname)' (level '$($promptInfo.Level)')." -DeviceName $Ctx.Device.Name
         # The hostname comes from the device, so it is untrusted: it names a folder only if it passes the same plain-name rule as Join-SafePath
         # (inlined here because this function runs in worker runspaces and must not depend on script-scope helpers).
@@ -1972,12 +2046,14 @@ function Open-DeviceSession {
     # It refuses before any command is sent.
     Confirm-FolderOwner -Ctx $Ctx -Settings $Settings
 
-    # On PAN-OS '>' is the normal operational prompt, not a lower level: nothing to raise and nothing to warn about.
-    if (($null -ne $promptInfo) -and ($promptInfo.Level -eq '>') -and ([string]$Ctx.Device.VendorProfile -cne 'PaloAlto.PANOS')) {
+    # A prompt that ends as the platform file says a login without full rights ends (UserExecPromptEnd; '>' on the Cisco
+    # platforms) can be raised with 'enable' where the platform and the settings allow it. A platform that names no such
+    # end (PAN-OS: '>' is the normal operational prompt) has nothing to raise and nothing to warn about.
+    $userExecEnd = [string]$Ctx.Profile.UserExecPromptEnd
+    if (($null -ne $promptInfo) -and ($userExecEnd.Length -gt 0) -and ([string]$promptInfo.Text).EndsWith($userExecEnd, [System.StringComparison]::Ordinal)) {
         if ($Ctx.Profile.EnableEffective -and ($null -ne $EnableSecret)) {
             $enableCommand = [string]$Ctx.Profile.EnableCommand
-            $promptBody = '^' + [regex]::Escape($promptInfo.Hostname) + '(?:\([^\)\r\n]*\))?[>#]\s*\z'
-            $passwordOrPrompt = [regex]::new('(?im)(?:password:\s*\z|' + $promptBody + ')')
+            $passwordOrPrompt = [regex]::new('(?im)(?:password:\s*\z|' + $hostPromptBody + ')', $noOption, $patternLimit)
             # The configured enable command is validated BEFORE anything is typed: it must be exactly the gate's 'Allow:enable' rule.
             $enableVerdict = Test-ReadOnlyCommand -Command $enableCommand -VendorProfile $Ctx.Device.VendorProfile -AllowEnable $Ctx.Profile.AllowEnable -ExtraBlockedPatterns $Ctx.Profile.ExtraBlockedPatterns
             if ((-not $enableVerdict.Allowed) -or ($enableVerdict.Rule -cne 'Allow:enable')) {
@@ -1995,16 +2071,16 @@ function Open-DeviceSession {
                 if ([regex]::IsMatch($afterEnable, '(?i)password:\s*\z')) {
                     throw [System.InvalidOperationException]::new('Enable authentication failed: the device re-prompted for enable authentication (credential rejected). No further attempts were made. Permission denied.')
                 }
-                $levelAfter = Get-PromptHostname -CleanText $afterEnable
-                if (($null -eq $levelAfter) -or ($levelAfter.Level -ne '#')) {
+                $levelAfter = Get-PromptHostname -CleanText $afterEnable -PromptRegex $genericPrompt
+                if (($null -eq $levelAfter) -or ([string]$levelAfter.Text).EndsWith($userExecEnd, [System.StringComparison]::Ordinal)) {
                     throw [System.InvalidOperationException]::new('Enable authentication failed (prompt is still user EXEC). Permission denied.')
                 }
                 Add-LogEntry -Buffer $Ctx.Log -Level 'INFO' -EventName 'PrivilegedExec' -Message 'Entered privileged EXEC.' -DeviceName $Ctx.Device.Name
             }
             else {
                 # No enable prompt: either the device elevated without one (AAA enable method none: prompt is now '#'), or it refused / has none configured.
-                $levelDirect = Get-PromptHostname -CleanText $firstReply
-                if (($null -eq $levelDirect) -or ($levelDirect.Level -ne '#')) {
+                $levelDirect = Get-PromptHostname -CleanText $firstReply -PromptRegex $genericPrompt
+                if (($null -eq $levelDirect) -or ([string]$levelDirect.Text).EndsWith($userExecEnd, [System.StringComparison]::Ordinal)) {
                     throw [System.InvalidOperationException]::new('Enable authentication failed: the device did not prompt for enable authentication and the prompt is still user EXEC (enable is not configured or is refused by AAA). Permission denied.')
                 }
                 Add-LogEntry -Buffer $Ctx.Log -Level 'INFO' -EventName 'PrivilegedExec' -Message 'Entered privileged EXEC without an enable prompt; no enable credential was sent.' -DeviceName $Ctx.Device.Name
@@ -2319,6 +2395,7 @@ function New-DeviceContext {
         Stream               = $null
         PromptRegex          = $null
         TripwireRegex        = [regex]::new('(?:' + [string]$Profile.ConfigModePromptPattern + ')\s*\z', [System.Text.RegularExpressions.RegexOptions]::None, [timespan]::FromSeconds(2))   # a pattern that hangs ends the session instead
+        PromptLineRegex      = [regex]::new([string]$Profile.PromptLinePattern, [System.Text.RegularExpressions.RegexOptions]::None, [timespan]::FromSeconds(2))   # a line that is a prompt of this platform as a whole
         EnableArmed          = $false
         PreviousFolder       = ''      # set by Confirm-FolderOwner when the switch was renamed: the folder it used before
         TakenOverFrom        = ''      # set by Confirm-FolderOwner when the folder was last used by another device (hostname reused)
@@ -2688,14 +2765,15 @@ function Invoke-ArchivePrune {
 
 #region 12 Activities and per-device worker (every function here is marshalled to workers as text)
 
-function Get-PanosConfigShape {
-    # Pure. The shape of a PAN-OS configuration as 'show config running' prints it: blocks in braces, 'config {' first and a
-    # closing brace in column 0 last. Known = $false for any other format (it is then not judged). EndsClosed = $false on a
-    # known format means the capture was cut off. Balanced is a weaker sign: a multi-line text such as a login banner can
-    # hold a line that looks like the start or the end of a block.
+function Get-BraceBlockShape {
+    # Pure. The shape of a configuration that is printed as blocks in braces (PAN-OS: 'show config running'), with a closing
+    # brace in column 0 as its last line. FirstLine is the line such a configuration starts with ('config {' on PAN-OS):
+    # Known = $false when that line is not among the first five (another format; it is then not judged). Without FirstLine
+    # every text is judged. EndsClosed = $false on a known format means the capture was cut off. Balanced is a weaker sign:
+    # a multi-line text such as a login banner can hold a line that looks like the start or the end of a block.
     [CmdletBinding()]
     [OutputType([pscustomobject])]
-    param([AllowNull()][AllowEmptyString()][string]$Text)
+    param([AllowNull()][AllowEmptyString()][string]$Text, [AllowEmptyString()][string]$FirstLine = '')
     $lines = @()
     if (-not [string]::IsNullOrEmpty($Text)) { $lines = @($Text -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) }
     $last = ''
@@ -2709,8 +2787,10 @@ function Get-PanosConfigShape {
         if ($trimmed.EndsWith('{', [System.StringComparison]::Ordinal)) { $depth++; $opened++ }
         elseif ($trimmed.Trim() -ceq '}') { $depth--; $closed++; if ($depth -lt 0) { $below = $true } }
     }
+    $known = ($lines.Count -gt 0)
+    if ($FirstLine.Length -gt 0) { $known = (@($lines | Select-Object -First 5 | ForEach-Object { ([string]$_).TrimEnd() }) -ccontains $FirstLine) }   # within the first lines: a stray line in front does not switch the check off
     return [pscustomobject]@{
-        Known      = (@($lines | Select-Object -First 5 | ForEach-Object { ([string]$_).TrimEnd() }) -ccontains 'config {')   # within the first lines: a stray line in front does not switch the check off
+        Known      = $known
         EndsClosed = ($last -ceq '}')
         Balanced   = (($depth -eq 0) -and (-not $below))
         Opened     = $opened
@@ -2720,12 +2800,21 @@ function Get-PanosConfigShape {
 }
 
 function Get-RejectedCommandNote {
-    # Pure. Extra words for a configuration command the switch answered with "Invalid input": by far the most common reason
-    # is a login below privilege level 15, where IOS does not know "show running-config". An empty string for anything else.
+    # Pure. Extra words for a configuration command the device rejected, from the platform file (Hints.RejectedNotes): the
+    # text of the first note whose pattern matches the rejection. On the Cisco IOS platforms that is "Invalid input", by far
+    # most often a login below privilege level 15, where IOS does not know "show running-config". An empty string for
+    # anything else, and for a pattern that cannot finish within 2 seconds.
     [CmdletBinding()]
     [OutputType([string])]
-    param([AllowEmptyString()][string]$ErrorLine)
-    if ($ErrorLine -match '(?i)%\s*Invalid input') { return ' Likely cause: the login does not have privilege level 15 (admin rights) on this switch.' }
+    param([AllowEmptyString()][string]$ErrorLine, [AllowNull()][object[]]$Note = @())
+    if ([string]::IsNullOrEmpty($ErrorLine)) { return '' }
+    foreach ($entry in @($Note)) {
+        if ($null -eq $entry) { continue }
+        try {
+            if ([regex]::IsMatch($ErrorLine, [string]$entry.Pattern, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase, [timespan]::FromSeconds(2))) { return (' ' + [string]$entry.Text) }
+        }
+        catch { continue }
+    }
     return ''
 }
 
@@ -2742,10 +2831,11 @@ function Get-ErrorHint {
         'Secret'             { return 'The secret could not be resolved. Check vault registration and the secret name (SecretManagement).' }
         'Pager'              { return 'A pager prompt appeared. Paging was not disabled (terminal length 0, or on PAN-OS set cli pager off, refused?). No keystrokes were sent.' }
         'DeviceError'        {
-            $hintVendor = ''
-            if (($null -ne $Device) -and ($null -ne $Device.PSObject.Properties['VendorProfile'])) { $hintVendor = [string]$Device.VendorProfile }
-            if ($hintVendor -ceq 'PaloAlto.PANOS') { return 'The firewall rejected a command. Check that the command exists in this PAN-OS version (change it per device with ProfileOverrides) and that the role of the account may run it.' }
-            return 'The device rejected a command. Check syntax for this OS/version (e.g. show mac address-table vs show mac-address-table; use ProfileOverrides) and the account authorization: the login needs privilege level 15 (admin rights) on the switch, or the switch answers "Invalid input" to show running-config.'
+            # The words come from the platform file of the device (Hints.RejectedCommand); the list of devices carries them.
+            $platformHint = ''
+            if (($null -ne $Device) -and ($null -ne $Device.PSObject.Properties['RejectedCommandHint'])) { $platformHint = [string]$Device.RejectedCommandHint }
+            if ($platformHint.Length -gt 0) { return $platformHint }
+            return 'The device rejected a command. Check that the command exists in this version of its software (change it per device with ProfileOverrides) and that the account may run it.'
         }
         'LocalIO'            { return 'Writing local files failed. Check BackupRoot/OutputRoot permissions and free space.' }
         'ConfigModeTripwire' { return 'A configuration-mode prompt was seen. The session was closed without sending anything further. Review the account privileges on the device immediately.' }
@@ -2922,7 +3012,7 @@ function Invoke-BackupActivity {
             break
         }
         if (-not $captured.Succeeded) {
-            $items.Add([pscustomobject]@{ Kind = $kind; Status = 'Failed'; Command = $entry.Command; Message = (Protect-LogText -Text ("Device rejected '$($entry.Command)': $($captured.ErrorLine)" + (Get-RejectedCommandNote -ErrorLine ([string]$captured.ErrorLine)))); Added = 0; Removed = 0; DiffText = ''; Truncated = $false })
+            $items.Add([pscustomobject]@{ Kind = $kind; Status = 'Failed'; Command = $entry.Command; Message = (Protect-LogText -Text ("Device rejected '$($entry.Command)': $($captured.ErrorLine)" + (Get-RejectedCommandNote -ErrorLine ([string]$captured.ErrorLine) -Note @($Ctx.Profile.RejectedNotes)))); Added = 0; Removed = 0; DiffText = ''; Truncated = $false })
             continue
         }
         $text = ConvertTo-NormalizedConfig -Text $captured.Output
@@ -2931,35 +3021,56 @@ function Invoke-BackupActivity {
             $items.Add([pscustomobject]@{ Kind = $kind; Status = 'Failed'; Command = $entry.Command; Message = "Captured output of '$($entry.Command)' is empty or implausibly short ($lineCount lines); nothing was stored."; Added = 0; Removed = 0; DiffText = ''; Truncated = $false })
             continue
         }
-        # Completeness: a cut-off capture must never become the new baseline. IOS / IOS-XE configs end with 'end'; every platform is also
-        # checked for an implausible shrink against the stored Current file (remove that file to accept a real, large reduction).
+        # Completeness: a cut-off capture must never become the new baseline. The platform file says how a complete
+        # configuration is recognised (Backup.Complete: a fixed last line, a closed block in braces, or its size only) and
+        # which lines a whole one always has (Backup.RequiredLines). Every platform is also checked for an implausible shrink
+        # against the stored Current file (remove that file to accept a real, large reduction).
         $incomplete = ''
         $incompleteTail = 'If the configuration really shrank this much, delete the Current file for this device and run again.'
-        if ([string]$Ctx.Device.VendorProfile -ceq 'PaloAlto.PANOS') {
-            # PAN-OS: 'show config running' prints blocks in braces. A text that starts with 'config {' has to end with the
-            # closing brace of that block; a brace count that does not pair up is logged, not refused (a banner can cause it).
-            $shape = Get-PanosConfigShape -Text $text
+        $completeType = [string]$Ctx.Profile.CompleteType
+        $completeValue = [string]$Ctx.Profile.CompleteValue
+        if ($completeType -ceq 'BraceBlock') {
+            # Blocks in braces (PAN-OS: 'show config running'). A text of that format has to end with the closing brace of
+            # its outer block; a brace count that does not pair up is logged, not refused (a banner can cause it).
+            $shape = Get-BraceBlockShape -Text $text -FirstLine $completeValue
             if ($shape.Known -and (-not $shape.EndsClosed)) {
-                $incomplete = "The captured '$($entry.Command)' starts with 'config {' but does not finish with the closing brace of that block, so it looks cut off."
-                $incompleteTail = 'Run the backup again. If it repeats, look at the session limits and the load of the firewall.'
+                if ($completeValue.Length -gt 0) { $incomplete = "The captured '$($entry.Command)' starts with '$completeValue' but does not finish with the closing brace of that block, so it looks cut off." }
+                else { $incomplete = "The captured '$($entry.Command)' does not finish with a closing brace at the start of a line, so it looks cut off." }
+                $incompleteTail = 'Run the backup again. If it repeats, look at the session limits and the load of the device.'
+                if (([string]$Ctx.Profile.CutOffHint).Length -gt 0) { $incompleteTail = [string]$Ctx.Profile.CutOffHint }
             }
             elseif ($shape.Known -and (-not $shape.Balanced)) {
-                Add-LogEntry -Buffer $Ctx.Log -Level 'WARN' -EventName 'PanosBraceCount' -Message "The braces of the captured configuration do not pair up ($($shape.Opened) opened, $($shape.Closed) closed). It was stored all the same: a multi-line text such as a banner can cause this. Compare the file with the firewall if in doubt." -DeviceName $Ctx.Device.Name -ActivityName $Activity.Name
+                Add-LogEntry -Buffer $Ctx.Log -Level 'WARN' -EventName 'BraceCountMismatch' -Message "The braces of the captured configuration do not pair up ($($shape.Opened) opened, $($shape.Closed) closed). It was stored all the same: a multi-line text such as a banner can cause this. Compare the file with the device if in doubt." -DeviceName $Ctx.Device.Name -ActivityName $Activity.Name
             }
             elseif (-not $shape.Known) {
-                Add-LogEntry -Buffer $Ctx.Log -Level 'WARN' -EventName 'PanosShapeUnknown' -Message "The captured configuration does not start with 'config {' within its first lines (another output format?), so only its size was checked for completeness." -DeviceName $Ctx.Device.Name -ActivityName $Activity.Name
+                Add-LogEntry -Buffer $Ctx.Log -Level 'WARN' -EventName 'ConfigShapeUnknown' -Message "The captured configuration does not start with '$completeValue' within its first lines (another output format?), so only its size was checked for completeness." -DeviceName $Ctx.Device.Name -ActivityName $Activity.Name
             }
         }
-        if ([string]$Ctx.Device.VendorProfile -in @('Cisco.IOS', 'Cisco.IOSXE')) {
+        elseif ($completeType -ceq 'LastLine') {
             $tailLines = @(@(ConvertTo-LineArray -Text $text) | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | Select-Object -Last 3)
-            if (@($tailLines | Where-Object { ([string]$_).Trim() -ceq 'end' }).Count -eq 0) {
-                $incomplete = "The captured '$($entry.Command)' does not finish with the 'end' line, so it looks cut off."
+            if (@($tailLines | Where-Object { ([string]$_).Trim() -ceq $completeValue }).Count -eq 0) {
+                $incomplete = "The captured '$($entry.Command)' does not finish with the '$completeValue' line, so it looks cut off."
+                if (([string]$Ctx.Profile.CutOffHint).Length -gt 0) { $incompleteTail = [string]$Ctx.Profile.CutOffHint }
             }
-            # A whole IOS / IOS-XE configuration always names the switch. A text of a few lines that finishes with 'end' and
-            # has no hostname line is what a login without full rights is shown; it must not become the stored copy.
-            elseif (@(@(ConvertTo-LineArray -Text $text) | Where-Object { [regex]::IsMatch([string]$_, '^hostname\s') }).Count -eq 0) {
-                $incomplete = "The captured '$($entry.Command)' has no hostname line, so it is not a whole configuration."
-                $incompleteTail = 'Likely cause: the login does not have privilege level 15 (admin rights) on this switch, which then shows only a few lines.'
+        }
+        if ($incomplete.Length -eq 0) {
+            # A whole configuration always has these lines (IOS / IOS-XE: the hostname line). A text of a few lines that
+            # passes the check above and lacks one is what a login without full rights is shown; it must not become the stored copy.
+            $configLines = @(ConvertTo-LineArray -Text $text)
+            foreach ($requiredPattern in @($Ctx.Profile.RequiredLines)) {
+                if ([string]::IsNullOrEmpty([string]$requiredPattern)) { continue }
+                $requiredRegex = [regex]::new([string]$requiredPattern, [System.Text.RegularExpressions.RegexOptions]::None, [timespan]::FromSeconds(2))
+                $found = $false
+                try { foreach ($configLine in $configLines) { if ($requiredRegex.IsMatch([string]$configLine)) { $found = $true; break } } }
+                catch [System.Text.RegularExpressions.RegexMatchTimeoutException] { $found = $false }
+                if ($found) { continue }
+                # 'hostname' for '^hostname\s': the word the pattern starts with reads better than the pattern
+                $requiredWord = [regex]::Match([string]$requiredPattern, '^\^?([A-Za-z][A-Za-z0-9-]*)').Groups[1].Value
+                if ($requiredWord.Length -gt 0) { $incomplete = "The captured '$($entry.Command)' has no $requiredWord line, so it is not a whole configuration." }
+                else { $incomplete = "The captured '$($entry.Command)' has no line that matches '$requiredPattern', so it is not a whole configuration." }
+                $incompleteTail = 'Run the backup again. If it repeats, look at what the device answers to that command for this login.'
+                if (([string]$Ctx.Profile.MissingLineHint).Length -gt 0) { $incompleteTail = [string]$Ctx.Profile.MissingLineHint }
+                break
             }
         }
         if ($incomplete.Length -eq 0) {
@@ -3166,7 +3277,9 @@ function Invoke-ReportActivity {
         catch { $localFailure = $true; $failed.Add("write $itemName`: $($_.Exception.Message)") }
     }
     $summary = Get-ReportSummary -Output $outputs
-    if ([string]$Ctx.Device.VendorProfile -ceq 'PaloAlto.PANOS') { foreach ($summaryKey in @($summary.Keys)) { $summary[$summaryKey] = '' } }
+    # The numbers of the summary are read from Cisco output. A platform whose file does not ask for that (ReportSummary) gets
+    # none; the collected output itself is in the report files.
+    if ([string]$Ctx.Profile.ReportSummary -cne 'Cisco') { foreach ($summaryKey in @($summary.Keys)) { $summary[$summaryKey] = '' } }
     $status = 'Succeeded'
     $category = ''
     $message = "$(@($outputs.Keys).Count) report item(s) collected."
@@ -3418,7 +3531,7 @@ $script:WorkerFunctionNames = @(
     'Open-DeviceSession', 'Close-DeviceSession', 'New-DeviceContext', 'Read-FolderOwner', 'Confirm-FolderOwner', 'Clear-FolderOwnerNote',
     'ConvertTo-LineArray', 'Remove-IgnoredLine', 'Get-DiffOp', 'ConvertTo-UnifiedDiff', 'Compare-ConfigText',
     'Get-FileStamp', 'Save-ConfigBackup',
-    'Assert-ShellLineSafe', 'Get-ErrorHint', 'Get-RejectedCommandNote', 'Get-PanosConfigShape', 'New-ActivityResult', 'Resolve-ExceptionOutcome', 'Get-ReportSummary',
+    'Assert-ShellLineSafe', 'Get-ErrorHint', 'Get-RejectedCommandNote', 'Get-BraceBlockShape', 'New-ActivityResult', 'Resolve-ExceptionOutcome', 'Get-ReportSummary',
     'Invoke-BackupActivity', 'Invoke-CliActivity', 'Invoke-ReportActivity', 'Invoke-DeviceActivity', 'Get-LoginGateState', 'Invoke-DeviceWork'
 )
 
@@ -4660,6 +4773,7 @@ try {
                 IncludeStartupConfig  = $false
                 Commands              = @($adHocCommands)
                 CommandsByVendor      = @{}
+                CommandSet            = ''
                 Items                 = @()
                 CommandTimeoutSeconds = 0
             })

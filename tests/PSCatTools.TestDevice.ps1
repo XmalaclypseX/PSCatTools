@@ -206,6 +206,7 @@ function New-TestDeviceEntry {
         Name = [string]$known.Name; Address = [string]$known.Address; VendorProfile = [string]$known.Vendor; Port = 22
         CredentialSecretName = 'Sim-Cred'; EnableSecretName = $EnableSecretName; Enabled = $true; ProfileOverrides = $Overrides
         Groups = @([string]$known.Group)
+        RejectedCommandHint = (Get-PlatformRejectedHint -Vendor ([string]$known.Vendor))      # as the tool's own list of devices carries it
     }
 }
 

@@ -392,3 +392,109 @@ Describe 'the platform files that come with the tool' {
         $base['Cisco.NXOS'].ReportCommands['Neighbors'] | Should -Be @('show cdp neighbors detail', 'show lldp neighbors detail')
     }
 }
+
+Describe 'jobs and the command sets of the platform files' {
+    BeforeAll {
+        . (Join-Path $PSScriptRoot 'PSCatTools.TestDevice.ps1')
+        function Read-Job {
+            param([string]$Json)
+            $path = Join-Path $TestDrive ([guid]::NewGuid().ToString('N') + '.json')
+            [System.IO.File]::WriteAllText($path, $Json)
+            return @(Get-Activities -Path $path)
+        }
+        function Get-JobCommand {
+            # the commands a device of the simulated platform gets for a job
+            param([string]$Platform, $Job)
+            $device = New-TestDeviceEntry -Platform $Platform
+            $resolved = Get-TestProfile -Device $device -Settings (Get-TestSettings -Root (Join-Path $TestDrive 'jobs'))
+            return @((Get-ActivityCommandPlan -Activity $Job -Profile $resolved).Commands | ForEach-Object { [string]$_.Command })
+        }
+    }
+    It 'gives each platform the commands of its own set' {
+        $job = (Read-Job -Json '{"Activities":[{"Name":"J1","Type":"Device.CLI.ReadOnlyCommands","Targets":{"Devices":["*"]},"CommandSet":"Health"}]}')[0]
+        Get-JobCommand -Platform 'ios' -Job $job | Should -Be @('show clock', 'show version', 'show inventory')
+        Get-JobCommand -Platform 'nxos' -Job $job | Should -Be @('show clock', 'show version', 'show module')
+        Get-JobCommand -Platform 'panos' -Job $job | Should -Be @('show clock', 'show system info')
+    }
+    It 'puts the job''s own list for a platform first, then the set, then the general list' {
+        $json = '{"Activities":[{"Name":"J1","Type":"Device.CLI.ReadOnlyCommands","Targets":{"Devices":["*"]},"CommandSet":"Health","Commands":["show general"],"CommandsByVendor":{"Cisco.NXOS":["show mine"]}},' +
+            '{"Name":"J2","Type":"Device.CLI.ReadOnlyCommands","Targets":{"Devices":["*"]},"CommandSet":"NoSuchSet","Commands":["show general"]},' +
+            '{"Name":"J3","Type":"Device.CLI.ReadOnlyCommands","Targets":{"Devices":["*"]},"CommandSet":"NoSuchSet"}]}'
+        $jobs = Read-Job -Json $json
+        Get-JobCommand -Platform 'nxos' -Job $jobs[0] | Should -Be @('show mine')
+        Get-JobCommand -Platform 'ios' -Job $jobs[0] | Should -Be @('show clock', 'show version', 'show inventory')
+        Get-JobCommand -Platform 'ios' -Job $jobs[1] | Should -Be @('show general')
+        @(Get-JobCommand -Platform 'ios' -Job $jobs[2]).Count | Should -Be 0
+    }
+    It 'keeps a job file of 1.0.1 working as it did (Commands and CommandsByVendor, no set)' {
+        $json = '{"Activities":[{"Name":"J1","Type":"Device.CLI.ReadOnlyCommands","Targets":{"Devices":["*"]},"Commands":["show clock","show version","show inventory"],"CommandsByVendor":{"Cisco.NXOS":["show clock","show version","show module"],"PaloAlto.PANOS":["show clock","show system info"]}}]}'
+        $job = (Read-Job -Json $json)[0]
+        Get-JobCommand -Platform 'iosxe' -Job $job | Should -Be @('show clock', 'show version', 'show inventory')
+        Get-JobCommand -Platform 'nxos' -Job $job | Should -Be @('show clock', 'show version', 'show module')
+        Get-JobCommand -Platform 'panos' -Job $job | Should -Be @('show clock', 'show system info')
+    }
+    It 'refuses a command job without any command source, and a set name that is not a plain name' {
+        { Read-Job -Json '{"Activities":[{"Name":"J1","Type":"Device.CLI.ReadOnlyCommands","Targets":{"Devices":["*"]}}]}' } | Should -Throw -ExpectedMessage '*Commands (or CommandsByVendor, or CommandSet) is required*'
+        { Read-Job -Json '{"Activities":[{"Name":"J1","Type":"Device.CLI.ReadOnlyCommands","Targets":{"Devices":["*"]},"CommandSet":"my set"}]}' } | Should -Throw -ExpectedMessage '*CommandSet must be the plain name*'
+        { Read-Job -Json '{"Activities":[{"Name":"J1","Type":"Device.CLI.ReadOnlyCommands","Targets":{"Devices":["*"]},"Commands":["show x"],"CommandsByVendor":{"No.Such":["show y"]}}]}' } | Should -Throw -ExpectedMessage "*CommandsByVendor key 'No.Such' is not a known VendorProfile*"
+    }
+    It 'fails a job, without a word to the device beyond opening and closing the session, when the platform has neither the set nor a list' {
+        $job = (Read-Job -Json '{"Activities":[{"Name":"J1","Type":"Device.CLI.ReadOnlyCommands","Targets":{"Devices":["*"]},"CommandSet":"NoSuchSet"}]}')[0]
+        $root = Join-Path $TestDrive ([guid]::NewGuid().ToString('N'))
+        $settings = Get-TestSettings -Root $root
+        $device = New-TestDeviceEntry -Platform 'ios'
+        $password = [System.Security.SecureString]::new()
+        $password.AppendChar('x')      # a dummy credential for the tests; no real password is involved
+        $stream = New-TestStream -Spec $script:TestAnswers['Platforms']['ios']
+        $script:TestNextStream = $stream
+        $work = Invoke-DeviceWork -Device $device -Profile (Get-TestProfile -Device $device -Settings $settings) -Activity @($job) -Credential ([pscredential]::new('backupuser', $password)) -EnableSecret $null -Settings $settings -FileStamp '20261226-000000' -TrustNewHostKeys $false
+        $work.Results[0].Status | Should -Be 'Failed'
+        $work.Results[0].ErrorCategory | Should -Be 'NoCommand'
+        $stream.Sent | Should -Be @('terminal length 0', 'exit')
+    }
+    It 'has the sets Health and AuthDiscovery in every platform file that comes with the tool, as the sample jobs name them' {
+        $sample = @(Get-TestActivity | Where-Object { $_.Type -eq 'Device.CLI.ReadOnlyCommands' })
+        @($sample | ForEach-Object { $_.CommandSet } | Sort-Object) | Should -Be @('AuthDiscovery', 'Health')
+        foreach ($record in @(Get-PSCatToolsPlatform -ToolRoot $script:TestSourceRoot)) {
+            foreach ($set in 'Health', 'AuthDiscovery') { @($record.Definition['CommandSets'][$set]).Count | Should -BeGreaterThan 0 -Because "$($record.Name) $set" }
+        }
+    }
+}
+
+Describe 'what the platform file decides in a session' {
+    BeforeAll { . (Join-Path $PSScriptRoot 'PSCatTools.TestDevice.ps1') }
+    It 'recognises a complete configuration the way the file says: <Platform> is <Type>' -ForEach @(
+        @{ Platform = 'ios'; Type = 'LastLine'; Value = 'end' }, @{ Platform = 'iosxe'; Type = 'LastLine'; Value = 'end' }
+        @{ Platform = 'nxos'; Type = 'SizeOnly'; Value = '' }, @{ Platform = 'panos'; Type = 'BraceBlock'; Value = 'config {' }
+    ) {
+        $resolved = Get-TestProfile -Device (New-TestDeviceEntry -Platform $Platform) -Settings (Get-TestSettings -Root (Join-Path $TestDrive 'p'))
+        $resolved.CompleteType | Should -Be $Type
+        $resolved.CompleteValue | Should -Be $Value
+    }
+    It 'names the missing line by the word its pattern starts with, and by the pattern when there is no such word' {
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:TestSourceRoot 'Invoke-PSCatToolsReadOnly.ps1'))
+        $text | Should -Match "has no \`$requiredWord line, so it is not a whole configuration"
+        $text | Should -Match "has no line that matches '\`$requiredPattern', so it is not a whole configuration"
+        [regex]::Match('^hostname\s', '^\^?([A-Za-z][A-Za-z0-9-]*)').Groups[1].Value | Should -Be 'hostname'
+        [regex]::Match('^\s*sysname ', '^\^?([A-Za-z][A-Za-z0-9-]*)').Groups[1].Value | Should -Be ''
+    }
+    It 'leaves the numbers of the report summary to the platforms whose file asks for them' {
+        (Invoke-TestRun -Platform 'ios' -ActivityName 'Report.Version').Results[0].Summary['Version'] | Should -Be '15.2(7)E7'
+        (Invoke-TestRun -Platform 'panos' -ActivityName 'Report.Version').Results[0].Summary['Version'] | Should -Be ''
+    }
+    It 'does not let Profiles or ProfileOverrides change what only the platform file decides' {
+        $settings = Get-TestSettings -Root (Join-Path $TestDrive 'p')
+        { Get-TestProfile -Device (New-TestDeviceEntry -Platform 'ios' -Overrides @{ CompleteType = 'SizeOnly' }) -Settings $settings } | Should -Throw -ExpectedMessage "*unknown profile key 'CompleteType'*"
+        { Get-TestProfile -Device (New-TestDeviceEntry -Platform 'ios' -Overrides @{ PromptAnyPattern = '.*' }) -Settings $settings } | Should -Throw -ExpectedMessage "*unknown profile key 'PromptAnyPattern'*"
+        { Get-TestProfile -Device (New-TestDeviceEntry -Platform 'nxos' -Overrides @{ DisablePagingCommand = 'set cli pager off' }) -Settings $settings } | Should -Throw -ExpectedMessage "*must be 'terminal length 0'*"
+        $allowing = Get-TestSettings -Root (Join-Path $TestDrive 'p') -Security @{ AllowEnableForReadOnlyBackup = $true }
+        (Get-TestProfile -Device (New-TestDeviceEntry -Platform 'panos' -Overrides @{ SupportsEnable = $true } -EnableSecretName 'x') -Settings $allowing).AllowEnable | Should -BeFalse
+        (Get-TestProfile -Device (New-TestDeviceEntry -Platform 'nxos' -Overrides @{ SupportsEnable = $true } -EnableSecretName 'x') -Settings $allowing).AllowEnable | Should -BeFalse
+        (Get-TestProfile -Device (New-TestDeviceEntry -Platform 'ios' -EnableSecretName 'x') -Settings $allowing).AllowEnable | Should -BeTrue
+    }
+    It 'no longer keeps a list of platforms in the script' {
+        $text = [System.IO.File]::ReadAllText((Join-Path $script:TestSourceRoot 'Invoke-PSCatToolsReadOnly.ps1'))
+        $text | Should -Not -Match 'KnownVendors'
+        $text | Should -Not -Match 'isPanos'
+    }
+}

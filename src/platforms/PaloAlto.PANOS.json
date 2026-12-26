@@ -79,7 +79,8 @@
     "Command authorization failed"
   ],
   "Hints": {
-    "RejectedCommand": "The firewall rejected a command. Check that the command exists in this PAN-OS version (change it per device with ProfileOverrides) and that the role of the account may run it."
+    "RejectedCommand": "The firewall rejected a command. Check that the command exists in this PAN-OS version (change it per device with ProfileOverrides) and that the role of the account may run it.",
+    "CutOff": "Run the backup again. If it repeats, look at the session limits and the load of the firewall."
   },
   "ReportSummary": "None",
   "Audit": "PanosFile",
