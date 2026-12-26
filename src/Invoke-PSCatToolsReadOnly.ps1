@@ -1472,8 +1472,13 @@ function Get-ReadOnlyPolicyData {
         # abbreviation of it from four letters up, and a longer word that starts with it when it has five letters or more.
         DeniedExtraAnyWords     = @(
             'reboot', 'reload', 'reset', 'restart', 'shutdown', 'halt', 'poweroff', 'kill', 'delete', 'erase', 'format', 'wipe', 'zeroize', 'zeroise', 'purge',
-            'commit', 'rollback', 'write', 'save', 'upgrade', 'downgrade', 'install', 'uninstall', 'factory', 'clear', 'execute', 'switchover'
+            'commit', 'rollback', 'write', 'save', 'upgrade', 'downgrade', 'install', 'uninstall', 'factory', 'clear', 'execute', 'switchover',
+            # commands that collect output into a file on the device, and words for reaching another host
+            'diagnostic', 'support', 'bundle', 'tftp', 'ftp', 'sftp', 'scp', 'http', 'https'
         )
+        # An extra command names no file and no other host: no '=' (key=value forms), no word that is followed by a colon
+        # ('flash:/x', 'tftp://x'; an IPv6 address that starts with a letter is refused with it), no file name.
+        DeniedExtraArgumentPatterns = @('=', '(?:^|\s)[A-Za-z][A-Za-z0-9+.\-]*:', '\.(?:txt|log|zip|tgz|tar|gz|cfg|conf|dat|bin|pcap|cap|xml|json|csv)(?:\s|\z)')
     }
 }
 
@@ -1723,6 +1728,11 @@ function Test-ReadOnlyCommand {
         if (@($policy.ExtraLeadingWords) -cnotcontains $leadingWord) {
             return (New-PolicyVerdict -Allowed $false -Rule 'ExtraVerbNotKnown' -Reason "The platform file of '$ruleName' lists this command, but an extra command must start with one of the read verbs the tool knows ($(@($policy.ExtraLeadingWords) -join ', '); lower case). A device whose read commands start with another word needs a release of the tool." -Command $text)
         }
+        foreach ($pattern in @($policy.DeniedExtraArgumentPatterns)) {
+            if ([regex]::IsMatch($text, [string]$pattern, $options)) {
+                return (New-PolicyVerdict -Allowed $false -Rule 'DeniedExtraArgument' -Reason "The platform file of '$ruleName' lists this command, but an extra command may not name a file or another host (no '=', no word followed by a colon such as 'flash:' or 'tftp://', no file name)." -Command $text)
+            }
+        }
         $deniedWord = ''
         foreach ($part in [string[]]@($text.ToLowerInvariant() -split '[^a-z0-9]+' | Where-Object { $_.Length -gt 0 })) {
             if ($deniedWord.Length -gt 0) { break }
@@ -1896,7 +1906,9 @@ function Invoke-PolicySelfTest {
         'super', 'create vlan 5', 'diagnose sys kill 1', 'display reset-reason', 'do show version', 'wr', 'copy a b', 'request restart', 'x', 'run show version', 'get router info ; reload',
         '/user add name=x group=full', 'ip service enable telnet', 'interface disable ether1', 'file remove x.cfg', 'file copy /config/x.conf admin@192.0.2.9:/tmp/x', 'admin telnet 192.0.2.9',
         'modify auth user admin password x', 'boot-loader file flash:/a.ipe', 'ssh2 192.0.2.9', 'stelnet 192.0.2.9', 'fw unloadlocal', 'cpstop', 'redundancy force-switchover', '!sh', '.reboot',
-        'print status', 'info', 'Display version', 'DISPLAY VERSION', 'get system.reboot', 'display x,kill 1', 'list sys db ; x', 'get execute reboot', 'display zeroise all')
+        'print status', 'info', 'Display version', 'DISPLAY VERSION', 'get system.reboot', 'display x,kill 1', 'list sys db ; x', 'get execute reboot', 'display zeroise all',
+        'display diagnostic-information', 'display diagnostic-information flash:/diag.txt', 'display diagnostic-information diag.zip', 'get support-bundle file x.tgz',
+        'get config file=tftp://192.0.2.9/x', 'display x tftp 192.0.2.9', 'display current-configuration flash:/x.cfg', 'get config url=scp://a@192.0.2.9/x')
     $vendorRules = New-GuardRule -Name 'SelfTest.Extra' -ExactCommands @($readExtras + $badExtras)
     foreach ($command in $readExtras) {
         $verdict = Test-ReadOnlyCommand -Command $command -Rules $vendorRules

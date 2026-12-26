@@ -60,7 +60,7 @@
   "_AllowAnyShow": "false (the default): a job may send only the show commands this file lists. true is a BROAD PERMISSION: any command that starts with show may be sent. The menu shows it before you approve the file.",
   "AllowAnyShow": false,
 
-  "_ExtraReadOnlyCommands": "Exact commands that do not start with show and that a job may send. Each must start with a read verb the tool knows: display, get or list (lower case), for example 'display version'. No wildcards, no pipes, and no word such as reset, kill, delete, write, clear or install anywhere in it. Any other first word needs a release of the tool. The tool cannot know what a command does on your device: read each command you list here and be sure that it only reads. Everything listed is shown again before the file is approved.",
+  "_ExtraReadOnlyCommands": "Exact commands that do not start with show and that a job may send. Each must start with a read verb the tool knows: display, get or list (lower case), for example 'display version'. No wildcards, no pipes, no '=', no file or host (flash:/x, tftp://x, diag.zip), and no word such as reset, kill, delete, write, clear, install or diagnostic anywhere in it. Any other first word needs a release of the tool. The tool cannot know what a command does on your device: read each command you list here and be sure that it only reads. Everything listed is shown again before the file is approved.",
   "ExtraReadOnlyCommands": [],
 
   "_Errors": "Patterns of the lines with which the device says that it rejected a command.",

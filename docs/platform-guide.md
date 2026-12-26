@@ -48,7 +48,7 @@ misspelled key is never ignored silently. Upper and lower case in key names matt
 |---|---|
 | `SchemaVersion` | `1`. |
 | `Name` | The platform name; equals the file name without `.json`. Letters, digits, dot, underscore, hyphen. It is what `VendorProfile` of a device says. |
-| `DisplayName`, `Hint` | Shown where a platform is chosen. The hint says how to tell that a device is of this kind. |
+| `DisplayName`, `Hint` | Shown where a platform is chosen. The hint says how to tell that a device is of this kind. Text that is shown may hold letters of any language in the Basic Multilingual Plane, but no control, invisible or direction-changing character and no character outside that plane (an emoji, for example). |
 | `Defaults.CredentialSecretName` | The name the menu suggests for the saved login of a device of this platform. Without it: `<Name>-Cred`. |
 | `Defaults.Group` | The group the menu suggests for a new device, when `inventory.json` has that group. |
 | `Defaults.LoginNote` | One sentence shown when the login is asked for: what the account must be able to do. |
@@ -97,9 +97,11 @@ checks every line before it is sent, whatever a file lists.
    (`ExtraReadOnlyCommands`) must also **start with a read verb the tool knows: `display`, `get` or `list`** (lower
    case). The list is part of the tool, as the paging commands are: the tool cannot judge a verb it does not know, so a
    device whose read commands start with another word needs a release of the tool. On top of that, no word of an extra
-   command may be one such as `reset`, `kill`, `delete`, `write`, `clear`, `install` or `execute`, or an abbreviation of
-   one; the command is split at every character that is not a letter or a digit. This errs on the side of refusing:
-   `display reset-reason` is refused although it only reads.
+   command may be one such as `reset`, `kill`, `delete`, `write`, `clear`, `install`, `execute`, `diagnostic` or `tftp`,
+   or an abbreviation of one of four letters or more; the command is split at every character that is not a letter or
+   a digit. And an extra command may not name a file or another host: no `=`, no word followed by a colon (`flash:/x`,
+   `tftp://x`), no file name (`diag.zip`). This errs on the side of refusing: `display reset-reason` is refused
+   although it only reads, and `display diagnostic-information` is refused because on some devices it writes a file.
    **The tool still cannot know what a command does on your device.** `display`, `get` and `list` are read verbs on the
    command lines the tool's authors know of; that they only read on yours is for you to check. Every extra command is
    shown before the approval, and whoever approves the file is the check that it only reads. Also restrict the account

@@ -1609,6 +1609,10 @@ Describe 'what the independent review of 1.1 found, and stays fixed' {
         @{ Command = 'print status' }, @{ Command = 'info' }, @{ Command = 'Display version' }, @{ Command = 'DISPLAY VERSION' }, @{ Command = 'displayx version' }, @{ Command = 'getall' }
         @{ Command = 'get system.reboot' }, @{ Command = 'display x,kill 1' }, @{ Command = 'display x+reload' }, @{ Command = 'get execute reboot' }, @{ Command = 'display zeroise all' }
         @{ Command = 'display redundancy switchover' }, @{ Command = 'list sys db' + [char]9 + 'x' }
+        # third round: read verbs that write a file on the device, and ways around the check for other hosts
+        @{ Command = 'display diagnostic-information' }, @{ Command = 'display diagnostic-information flash:/diag.txt' }, @{ Command = 'display diagnostic-information diag.zip' }
+        @{ Command = 'get support-bundle file x.tgz' }, @{ Command = 'get config file=tftp://192.0.2.9/x' }, @{ Command = 'get config url=scp://a@192.0.2.9/x' }
+        @{ Command = 'display x tftp 192.0.2.9' }, @{ Command = 'display current-configuration flash:/x.cfg' }, @{ Command = 'display logbuffer x.log' }, @{ Command = 'get x y=z' }
     ) {
         $rules = New-GuardRule -Name 'Example.OS' -PagingCommand 'terminal length 0' -ListedCommands @($Command) -ExactCommands @($Command)
         $verdict = Test-ReadOnlyCommand -Command $Command -Rules $rules
@@ -1656,6 +1660,9 @@ Describe 'what the independent review of 1.1 found, and stays fixed' {
         @{ Key = 'Hint'; Value = ("filler" + [char]0x3164 + "x") }
         @{ Key = 'DisplayName'; Value = ("tag" + [char]::ConvertFromUtf32(0xE0041) + "x") }
         @{ Key = 'Hint'; Value = ("private" + [char]0xE000 + "use") }
+        @{ Key = 'Hint'; Value = ("joiner" + [char]0x034F + "x") }
+        @{ Key = 'DisplayName'; Value = ("selector" + [char]0xFE0F + "x") }
+        @{ Key = 'Hint'; Value = ("mongolian" + [char]0x180B + "x") }
     ) {
         $record = Read-Changed -Change { param($d) $d[$Key] = $Value }.GetNewClosure()
         $record.Valid | Should -BeFalse

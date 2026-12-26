@@ -1045,8 +1045,10 @@ $script:PlatformPagingCommands = @('terminal length 0', 'set cli pager off')
 # Text of a platform file that is shown to a person (names, hints, notes, sample prompts) must not hold a character that
 # hides or reorders what a terminal shows: control and format characters (C0 and C1 controls, soft hyphen, zero-width and
 # direction-changing characters, byte order mark, tag characters), line and paragraph separators, surrogates, private-use
-# and unassigned characters, and the letters that are drawn as nothing (Hangul fillers, the blank Braille pattern).
-$script:PlatformUnsafeTextPattern = '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}\p{Cn}\u115F\u1160\u3164\uFFA0\u2800]'
+# and unassigned characters, and the characters that are drawn as nothing (Hangul fillers, the blank Braille pattern, the
+# combining grapheme joiner, variation selectors, two Khmer vowels). Because surrogates are refused, so is every character
+# outside the Basic Multilingual Plane; ordinary letters of other languages inside it are taken.
+$script:PlatformUnsafeTextPattern = '[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}\p{Cn}\u115F\u1160\u3164\uFFA0\u2800\u034F\u17B4\u17B5\u180B-\u180D\u180F\uFE00-\uFE0F]'
 # The configuration-mode alarm that applies to every device, whatever a platform file or the settings say.
 $script:BuiltInConfigPromptPattern = '\((?:conf|cfg|ca|dhcp|vlan)[^)]*\)#'
 # Lines that make a careless pattern (a repeated group inside another repetition) take very long: tried on every pattern of a file.
