@@ -69,6 +69,7 @@ The menu first checks the settings, then shows the switches it knows about:
  [F] Find a text in the saved configs (offline)
  [X] Run one show command on the devices
  [W] Platforms (device types): list them, look at a file of your own and approve it
+ [V] Vault: check the saved logins, or erase it and start new when its password is lost
  [Q] Quit
 ```
 
@@ -78,6 +79,8 @@ The switch names and addresses in this guide are made-up examples.
 - **Host key trusted** `yes` means this PC already holds a trusted key for that switch. `no` means you still need to trust it (section 4.2). `-` means the entry has no real address yet. `?` means the switch uses a port other than 22 (so `T` cannot be used for it) or the trusted list could not be read. `n/a` means the SSH add-on the tool needs did not load, and `T` is switched off. For `?` or `n/a`, tell the administrator.
 
 Type a letter and press Enter. Nothing is changed until you confirm. At the first question of a task, pressing Enter on an empty line backs out.
+
+When a task is done, the menu waits for you (`Press Enter to go back to the menu`), then clears the window and shows the list again, so the menu is always at the top. The lines shown when the menu starts stay until the first task is done. What was on the screen before a clear may then be gone from the window. To keep everything on the screen, for example to copy a whole session, add `-KeepScreen` to the end of the command; the menu then works as it did before version 1.1.1.
 
 **Want to practise first?** Add `-WhatIf` to the end of the command. The menu then asks everything as usual but writes nothing and does not log in to any switch. (In `T` it still asks the switch for its fingerprint.)
 
@@ -185,6 +188,24 @@ Before it changes anything the menu saves a copy of `settings.json` (named `sett
 
 These lists are a help, not a verdict. The rules know common Cisco syntax, not every feature, so an empty list does not prove that a switch is secure, and a listed line can be intended. The hiding of secrets is best effort for the same reason: a secret written in a form the rules do not know is not listed, and it can show up in the differing lines of "unsaved changes" or in a search result. Treat what `C` and `F` print as sensitive. The saved configuration files themselves still hold every secret in full, so the backup folder must stay restricted (section 9.6).
 
+### 4.9 The vault: check the saved logins, or start new when its password is lost (`V`)
+
+The device logins are kept in a password-protected vault on this PC. The vault belongs to your Windows account, not to one copy of the tool.
+
+`V` first shows, without opening anything, which vault this copy uses and which saved logins the switches on the list need. Then it offers two things. Enter backs out.
+
+- `1` **checks the vault.** It asks for the vault password and says for each login whether the vault holds it. It shows names only, never a user name or password, and changes nothing. A password the vault does not accept is asked again, three times in all.
+- `2` **is for a vault password that is forgotten or lost.** Such a vault cannot be opened or repaired. The only way on is to erase it and to enter the logins again:
+  1. The menu says what will be lost and asks whether to start. `n` or Enter stops here.
+  2. The second part of the setup starts. It lists the vault and asks `u` or `d`. Answer `d`, then type `DELETE`. Until then nothing is erased; Enter at either question stops with nothing changed.
+  3. **The vault is erased, with every login and secret your Windows account keeps in it. That includes the logins of other copies of this tool and of other scripts that use the same store. This cannot be undone.**
+  4. You choose a new vault password. Record it in a password manager.
+  5. You are asked for the login of one switch (unless the vault already holds it) and, back in the menu, for every other login the list needs. Two kinds are only named, not asked for: an enable secret, and a login that only switches without an address use.
+
+  The backups and reports and the trusted switch keys are not touched, and no switch is contacted. The list of switches and the settings are changed only where a value was never filled in (on an empty list, the first switch you name is added); a copy of each file is saved first. If a nightly backup is set up (section 9.7), save the new vault password for it again, or the nightly backup fails.
+
+If your Windows account has no vault under the name this copy uses (a new PC, or a second person on this PC), `2` reads `Create the vault for this account` and does that. If the account has a vault under another name, the setup asks `u` or `d` here too: `u` keeps what is in it, `d` erases it as described above.
+
 ## 5. Run a backup or a report
 
 These commands run the tool directly. Each one asks for the vault password, logs in to the switches, reads from them and saves files on this PC.
@@ -291,7 +312,7 @@ The tool also returns a number, called an **exit code**, that says whether the r
 | `HostKey` | The switch is not trusted yet, or its key has changed. Use `T` in the menu for that switch. If `T` says `HOST KEY MISMATCH`, stop and tell the administrator. |
 | `Algorithm` | Use `T` in the menu for that switch, as for `HostKey`. If `T` says the key is already trusted and matches, the switch's encryption settings are too old for this tool: tell the administrator. |
 | `Authentication` | The saved login is wrong, has expired or is not allowed to run the command. Try once more at most: repeated tries can lock the account on every switch. Then tell the administrator. |
-| `Secret` (the `Message` column says `Vault lookup failed`) | The vault password was wrong or cancelled, or the saved login is missing. Run the command again and type the vault password carefully. If it fails again, tell the administrator. |
+| `Secret` (the `Message` column says `Vault lookup failed`) | The vault password was wrong or cancelled, or the saved login is missing. Run the command again and type the vault password carefully. `V` and then `1` in the menu shows whether the vault opens and which logins it holds. If it fails again, tell the administrator. If the vault password is lost, see section 4.9. |
 | `Timeout` or `Network` | Check the switch is powered and reachable (ping it) and try again later. If it keeps happening, tell the administrator. |
 | `Interrupted` | A run was stopped before this switch finished (window closed, PC restarted or a fatal error). Run the backup again. |
 | `LoginSkipped` | The saved login was refused by other switches in the same run, so the tool did not try it on this one. That protects the account from being locked. Nothing is wrong with this switch: tell the administrator, and run the backup again once the saved login is fixed. |
@@ -378,7 +399,7 @@ The tool folder comes with a sample `settings.json`, `inventory.json` and `activ
    - **The login of a Cisco switch must have privilege level 15 (admin rights) on every switch it is used for.** On IOS and IOS-XE its prompt ends in `#` right after login; on Nexus the account needs a role that may read the whole configuration. With a lower level the switch answers `% Invalid input` to `show running-config` and the backup fails. The login of a PAN-OS firewall needs a role that may run `show config running`.
    - To see the plan of the setup first, start the menu with `-WhatIf`: the menu passes it on, the questions are asked, and nothing is changed.
    - **If your Windows account already has a vault** from an earlier setup (for example a second copy of the tool), the setup lists it and asks, before it changes anything: `u` to use it, or `d` to delete and start new. The vault password belongs to the account, not to one copy, so with `u` you enter the one chosen then; a password the vault does not accept stops the setup with the two settings files unchanged. **`d` erases every login and secret your account keeps in that store, also those of other scripts or other copies of this tool, resets the store's settings to their defaults, and cannot be undone.** It also removes every vault name that pointed to that store, so that `PSCatTools` is the only one afterwards; vaults of another kind (another vault module) are never touched. The logins of all your devices are gone with it (the setup asks for one again; enter the others with `L`), and so is a vault password saved for the nightly run: save it again with `Save-PSCatToolsVaultPassword.ps1 -Force`. It happens only after you also type `DELETE`; then you choose a new password and enter the switch login again. Use it when the old password is lost.
-   - On a new vault you create the vault password. Record it in a password manager: if it is lost, the vault has to be reset and every saved login entered again.
+   - On a new vault you create the vault password. Record it in a password manager: if it is lost, the vault has to be reset and every saved login entered again (`V` in the menu, section 4.9).
    - The screen shows what was done. Every detail row goes to `Initialize-PSCatTools-<date>-<time>.log` in the tool's folder. No password or login is written to either log.
    - Nothing is asked between the last question and the changes, so check the address before you press Enter. The address question refuses `y`, `n`, `q` and similar words, a number that is not a complete IPv4 address, and a name with an empty part between two dots or a part that starts or ends with a hyphen.
    - In `settings.json` only values that still hold a `<PLACEHOLDER>` are filled in. On a list that already has entries, every other switch whose address is still a placeholder is switched off; an entry that is switched off is not switched on.

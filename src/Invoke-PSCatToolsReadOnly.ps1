@@ -177,7 +177,7 @@ $ErrorActionPreference = 'Stop'
 #region 01 Constants
 
 $script:ToolName          = 'Invoke-PSCatToolsReadOnly'
-$script:ToolVersion       = '1.1.0'
+$script:ToolVersion       = '1.1.1'
 $script:AdHocActivityName = 'AdHoc'   # the built-in activity that -Command runs as
 $script:SafeNameRegex     = '^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?\z'   # use with -cmatch (ASCII only, no trailing dot, max 64)
 $script:ReservedNameRegex = '^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|\z)'          # Windows reserved device names (case-insensitive)

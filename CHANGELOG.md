@@ -2,6 +2,36 @@
 
 Every entry says what the version does or what changed, what was checked before release, and what was not checked.
 
+## 1.1.1
+
+Two additions to the menu. The tool that talks to the devices is unchanged apart from its version number.
+
+What changed
+
+- **The window is cleared when the menu comes back.** After a task the menu waits (`Press Enter to go back to the menu`), clears the window and shows the list again, so the menu is always at the top. The lines printed at start stay until the first task has ended. Nothing is cleared when input or output is redirected. `-KeepScreen` switches it off: the menu then behaves as in 1.1.0.
+- **Menu option `V`, the vault.** It shows which vault this copy uses and which saved logins the device list needs, without opening anything. `1` opens the vault and says for each of those logins whether the vault holds it (names and types only; a password the vault does not accept is asked again, three times in all). `2` is for a vault password that is forgotten or lost. It starts the second part of the setup (`Initialize-PSCatTools.ps1`), which asks `u` or `d` and, for `d`, for `DELETE` to be typed before it erases the store and creates a new vault with a new password. Back in the menu, every login the list still needs is asked for; an enable secret, and a login used only by devices without an address, are named instead. The menu has no code of its own that erases a vault or a login, and erasing is still never a parameter of the setup script. On a Windows account that has no vault of that name, `2` creates it.
+- The user guide has a new section 4.9 for `V` and says in section 3 how the window is cleared.
+
+What was checked before release
+
+- On Linux (Ubuntu 24.04.5, PowerShell 7.6.10), on the files as they are here: every PowerShell file parses (26 files); PSScriptAnalyzer 1.25.0 reports no Error finding (693 warnings and 75 informational findings; the 89 new warnings are all `Write-Host` in the menu); the 17 files match `src/SHA256SUMS.txt`; 1413 Pester tests pass with Pester 6.3.0, 89 of them new (`tests/PSCatTools.Menu.Tests.ps1`). Ten deliberate breakages of the new code (clearing before waiting, clearing with redirected output, an empty Enter clearing the lines printed at start, the erase question defaulting to yes, two password tries, asking for logins after a stopped setup, starting the setup with an answer, reading a login in the check, waiting on Quit, asking for a login with a device that uses the name only as its enable secret) each made at least one new test fail.
+- **No change for the devices.** The behaviour recorded with 1.0.1 is unchanged, and over SSH in the simulator the four platforms store and send what 1.0.1 did, apart from the `Platform` value that 1.1.0 added.
+- **The menu at a real terminal** (a pseudo-terminal on Linux, with a password-protected SecretStore vault that holds made-up logins): an empty choice before the first task left the lines printed at start on the screen; after a task the menu waited, cleared the window and showed the list; an empty choice after that cleared and showed the list; with `-KeepScreen` it neither waited nor cleared; `V` and `1` listed both logins; a wrong vault password was asked three times and the message then pointed to `2`. Started with redirected input, the menu neither waits nor clears (a test starts it that way).
+- **`V` and `2` from start to end, as an experiment.** The setup script runs on Windows only, so this was done on Linux in a throwaway copy in which its two Windows-only lines were switched off; the files of this release were not changed for it. After `d` and `DELETE` the store was erased and a new password set; the setup stored the first login; the menu asked for the second; a backup of all four simulated devices then succeeded with the new vault; the old password was refused afterwards.
+- **Two rounds of independent review** by a reviewer who had not seen the changes being written. Round 1: eight points and a note, none high, four medium. The setup guide still said that this release had been run on Windows by its author; it had said so, wrongly, since 1.0.1. The text before the erase question said that nothing else of the account is touched, which is not true for an account whose vault has another name. A login could be asked for with a device that uses the name only as its enable secret. An empty Enter at the first menu cleared the lines printed at start. Round 2 checked the fixes: one sentence was still too strong, and three low points. All are fixed; the fixes of round 2 were not reviewed again.
+- For the release before this one, 1.1.0, on Windows 11 with PowerShell 7.7.1 (run by the author of the tool): the parse and hash checks; the first-time setup on an account that already had a vault; adding four devices in the menu, with the offline pre-flight after each; a backup run in which a Palo Alto firewall was read and found unchanged against a backup that an earlier release had stored.
+
+What was not checked
+
+- **Nothing that is new in 1.1.1 was run on Windows.** Whether earlier output can still be scrolled back to after the window is cleared depends on the terminal.
+- **`V` and `2` with the setup script as it is shipped** was not run anywhere. The path through the setup script for a copy that is already set up, with the device named by the menu, was run only in the experiment above.
+- PSScriptAnalyzer and Pester have not been run on Windows for 1.1.0 or 1.1.1. In the 1.1.0 run on Windows the three IOS switches were not contacted (see the first known limit), so no real Cisco device has been read by 1.1.x yet.
+
+Known limits
+
+- A wrong vault password at the start of a run (`N` in the menu, or the tool itself) is still reported as a missing login: the devices of the first login name fail with `Secret`, and the vault asks again for the next login name. This is how every release so far behaves; it was found in the 1.1.0 run on Windows and is not changed here. `V` and `1` tells a wrong vault password from a missing login.
+- The menu also waits for Enter after a task that was backed out at its first question.
+
 ## 1.1.0
 
 Every device type is now one JSON file, its platform file. Adding a device type means adding one file; no script is changed and nothing in a file is ever run. **For the devices you have, nothing has to be changed**: `VendorProfile`, `Profiles`, `ProfileOverrides` and `CommandsByVendor` keep their names and meaning.

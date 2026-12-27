@@ -23,6 +23,10 @@
       * Change where backups, reports and logs are saved [P] rewrites the three Paths values in settings.json and
         nothing else in that file. The previous file is first copied to settings.json.pre-manage-<yyyyMMdd-HHmmss>.
         It never creates, moves or deletes a folder: backups already taken stay where they are.
+      * Vault [V], choice 2 (the vault password is forgotten or lost) starts Initialize-PSCatTools.ps1. After you
+        answer d and type DELETE, that script erases EVERY login and secret this Windows account keeps in its
+        SecretStore, which cannot be undone, and creates a new vault. This menu itself has no code that erases a
+        vault or a login, and erasing is never passed as a parameter. Choice 1 only reads names and types.
     Nothing is written without an answer typed at the prompt. Run it with -WhatIf first.
 
     What it does:
@@ -35,7 +39,8 @@
          [N] run a backup now (all devices or one), [O]pen the last HTML report, [S]how the last run in plain words,
          [D]octor (health check with a fix hint per line), [P] change where backups, reports and logs are saved,
          [C]heck the saved configs (unsaved changes, secrets with the values hidden, weak settings, backup age),
-         [F]ind a text in the saved configs, [X] run one show command on the switches, [Q]uit.
+         [F]ind a text in the saved configs, [X] run one show command on the switches, [W] platforms (device
+         types), [V] vault (check the saved logins; erase the vault and start new when its password is lost), [Q]uit.
          [N] and [X] run the tool (it reads the vault, logs in to the devices and writes backups or answers, reports and
          logs, like Trust does). [O], [S], [D], [C] and [F] only read; [C] and [F] contact no switch.
       3. Add and Edit ask for the device name and the IP address (or host name), then platform, SSH port,
@@ -55,6 +60,13 @@
          tool wrote in Current and Archive under BackupRoot, plus the three JSON files) and what is left out, asks
          for an existing destination folder and for YES, writes PSCatTools-configs-<yyyyMMdd-HHmmss>.zip there, then
          re-opens the zip and compares every entry with the SHA-256 taken from its source file as it was added.
+      7. Vault [V]: shows which vault this copy uses and which saved logins the device list needs; nothing is opened
+         for that. Choice 1 opens the vault (it asks for its password) and says which of those logins it holds.
+         Choice 2 is for a vault password that is forgotten or lost: it starts Initialize-PSCatTools.ps1, which asks
+         u or d and, for d, for DELETE to be typed before it erases the store, then for a new vault password and
+         one device login. Back in the menu, the other logins the list needs are asked for.
+      8. After an action it waits for Enter, clears the window and shows the menu again. The lines printed at start
+         stay until the first action has ended. Not with -KeepScreen, and never when input or output is redirected.
 
     The file is re-serialized on every write, so its indentation changes. Keys this script does not know are kept.
     JSON comments are not supported (the script refuses to edit a file that contains them).
@@ -77,6 +89,10 @@
 .PARAMETER OnboardActivity
     Activity that the Trust action runs for the device. Default: Backup.Running.
 
+.PARAMETER KeepScreen
+    The window is not cleared when the menu comes back after an action, and there is no "Press Enter" in between:
+    everything stays on the screen, as before 1.1.1. Use it when you want to copy a whole session.
+
 .EXAMPLE
     .\Manage-PSCatToolsDevices.ps1 -WhatIf
     .\Manage-PSCatToolsDevices.ps1
@@ -87,7 +103,10 @@ param(
     [string]$ConfigPath = $PSScriptRoot,
 
     [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}\z')]
-    [string]$OnboardActivity = 'Backup.Running'
+    [string]$OnboardActivity = 'Backup.Running',
+
+    # The window is not cleared when the menu comes back after an action.
+    [switch]$KeepScreen
 )
 
 Set-StrictMode -Version 3.0
@@ -104,6 +123,10 @@ $script:BaselineExit      = -1
 $script:FirstRunResult    = 'Menu'
 $script:FirstRunDone      = $false
 $script:ToolExit          = -1
+$script:ScreenClearable   = $false   # set in Main: may the window be cleared when the menu comes back (see Test-ScreenClearable)
+$script:VaultOpenResult   = ''
+$script:VaultOpenNote     = ''
+$script:VaultResetResult  = ''
 $script:PoshSshReady      = $false
 $script:PoshSshNote       = ''
 $script:TrustActivity     = $OnboardActivity
@@ -612,6 +635,7 @@ function Show-Inventory {
     Write-Host ' [F] Find a text in the saved configs (offline)'
     Write-Host ' [X] Run one show command on the devices'
     Write-Host ' [W] Platforms (device types): list them, look at a file of your own and approve it'
+    Write-Host ' [V] Vault: check the saved logins, or erase it and start new when its password is lost'
     Write-Host ' [Q] Quit'
 }
 
@@ -2649,6 +2673,435 @@ function Invoke-FirstRunSetup {
     return
 }
 
+function Test-ScreenClearable {
+    # Pure. True when the window may be cleared before the menu is shown again: not switched off with -KeepScreen, and
+    # both the keyboard and the screen are a real console. With redirected input or output (a test, a pipe, a file)
+    # nothing is ever cleared.
+    param([bool]$KeepScreen, [bool]$InputRedirected, [bool]$OutputRedirected)
+    return ((-not $KeepScreen) -and (-not $InputRedirected) -and (-not $OutputRedirected))
+}
+
+function Get-MenuReturnMode {
+    # Pure. What happens before the menu is shown again: 'Wait' after an action (wait for Enter, then clear the window),
+    # 'Clear' after an empty choice once an action has run (nothing was printed, so nothing is waited for), and 'None'
+    # after an empty choice before the first action, so that the lines printed at start stay on the screen.
+    param([AllowEmptyString()][string]$Choice, [bool]$ActionDone)
+    if ($Choice.Length -gt 0) { return 'Wait' }
+    if ($ActionDone) { return 'Clear' }
+    return 'None'
+}
+
+function Complete-MenuAction {
+    # Called when an action of the menu has ended. Waits for Enter, so that what the action printed can be read, then
+    # clears the window; the menu is drawn after that. -Wait $false clears without waiting (nothing was printed).
+    # Does nothing when -Clearable is false: the menu then follows the output, as it did before 1.1.1.
+    # A window that cannot be cleared is left as it is; that is never an error.
+    param([bool]$Clearable, [bool]$Wait = $true)
+    if (-not $Clearable) { return }
+    if ($Wait) {
+        Write-Host ''
+        $null = Read-Text -Prompt 'Press Enter to go back to the menu'
+        if ($script:InputEnded) { return }
+    }
+    try { Clear-Host } catch { $null = $_ }
+}
+
+function Get-VaultNeed {
+    # Pure. The saved logins the device list needs, one record per name, in the order of the list. SecretName is the
+    # name as the list spells it first; Kind is 'login', or 'enable secret' for a name that is used as an enable secret
+    # only; Devices are the devices that use it; AskDevice and AskAddress are the device that is named when the login
+    # is asked for: the first one that has an address and LOGS IN with that name (never one that uses the name as its
+    # enable secret only). Left out: an empty name, a <PLACEHOLDER>, and a name that cannot be the name of a saved
+    # login. Always call it as @(Get-VaultNeed ...).
+    param([AllowNull()][object[]]$Views = @())
+    $order = [System.Collections.Generic.List[string]]::new()
+    $byKey = @{}
+    foreach ($view in @($Views)) {
+        if ($null -eq $view) { continue }
+        $deviceName = [string](Get-Prop -Object $view -Name 'Name')
+        $address = [string](Get-Prop -Object $view -Name 'Address')
+        $hasAddress = (-not [string]::IsNullOrWhiteSpace($address)) -and (-not (Test-Placeholder -Value $address))
+        foreach ($use in @(@('login', 'CredentialSecretName'), @('enable secret', 'EnableSecretName'))) {
+            $secret = [string](Get-Prop -Object $view -Name ([string]$use[1]))
+            if ([string]::IsNullOrWhiteSpace($secret) -or (Test-Placeholder -Value $secret)) { continue }
+            if ($secret -cnotmatch $script:SecretNameRegex) { continue }
+            $key = $secret.ToLowerInvariant()
+            if (-not $byKey.ContainsKey($key)) {
+                $byKey[$key] = [pscustomobject]@{
+                    SecretName = $secret
+                    Kind       = [string]$use[0]
+                    Devices    = [System.Collections.Generic.List[string]]::new()
+                    AskDevice  = ''
+                    AskAddress = ''
+                }
+                $order.Add($key)
+            }
+            $record = $byKey[$key]
+            if ([string]$use[0] -ceq 'login') { $record.Kind = 'login' }
+            if (-not $record.Devices.Contains($deviceName)) { $record.Devices.Add($deviceName) }
+            if (($record.AskDevice.Length -eq 0) -and $hasAddress -and ([string]$use[0] -ceq 'login')) { $record.AskDevice = $deviceName; $record.AskAddress = $address }
+        }
+    }
+    foreach ($key in $order) { $byKey[$key] }
+}
+
+function Format-VaultNeed {
+    # Pure. One short text for a list of needed logins, for example "Cisco-IOS-Cred (3 devices), PanOS-Cred (1 device)".
+    param([AllowNull()][object[]]$Need = @())
+    $parts = @(foreach ($one in @($Need)) {
+            $count = @($one.Devices).Count
+            $word = 'devices'
+            if ($count -eq 1) { $word = 'device' }
+            '{0} ({1} {2})' -f $one.SecretName, $count, $word
+        })
+    if ($parts.Count -eq 0) { return 'none' }
+    return ($parts -join ', ')
+}
+
+function Select-VaultSetupDevice {
+    # Pure. The device whose login the setup script asks for when it is started from the vault menu: the first enabled
+    # device that has an address and a login name, else the first such device that is switched off. $null when the
+    # list has none; the setup script then asks which entry is meant, or for a first device.
+    param([AllowNull()][object[]]$Views = @())
+    $usable = @(foreach ($view in @($Views)) {
+            if ($null -eq $view) { continue }
+            $name = [string](Get-Prop -Object $view -Name 'Name')
+            $address = [string](Get-Prop -Object $view -Name 'Address')
+            $secret = [string](Get-Prop -Object $view -Name 'CredentialSecretName')
+            if ($name -cnotmatch '^[A-Za-z0-9_][A-Za-z0-9._\-]{0,63}\z') { continue }   # what the setup script takes as -DeviceName
+            if ([string]::IsNullOrWhiteSpace($address) -or (Test-Placeholder -Value $address)) { continue }
+            if ([string]::IsNullOrWhiteSpace($secret) -or (Test-Placeholder -Value $secret)) { continue }
+            if ($secret -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._\-]{0,63}\z') { continue }   # what the setup script takes as the name of a login
+            $view
+        })
+    $enabled = @($usable | Where-Object { [bool](Get-Prop -Object $_ -Name 'Enabled') })
+    if ($enabled.Count -gt 0) { return $enabled[0] }
+    if ($usable.Count -gt 0) { return $usable[0] }
+    return $null
+}
+
+function Get-VaultOverview {
+    # Reads only, and never opens the vault: the vault name settings.json holds, whether that name is registered for
+    # this Windows account and with which module, the other names that share its store, and the vaults of another
+    # kind the account has. Problem is '' or the reason why nothing can be said.
+    $overview = [pscustomobject]@{ VaultName = ''; Registered = $false; ModuleName = ''; SameStore = [string[]]@(); OtherKind = [string[]]@(); Problem = '' }
+    try {
+        $settingsText = [System.IO.File]::ReadAllText((Join-Path $script:ConfigDir 'settings.json'))
+        $vaultName = [string](Get-Prop -Object (ConvertFrom-Json -InputObject $settingsText -DateKind String) -Name 'SecretVaultName')
+        if ([string]::IsNullOrWhiteSpace($vaultName) -or (Test-Placeholder -Value $vaultName)) {
+            $overview.Problem = 'settings.json names no vault yet (SecretVaultName). Finish the setup first: start this menu again and answer y.'
+            return $overview
+        }
+        $overview.VaultName = $vaultName
+        if (-not (Get-Module -Name 'Microsoft.PowerShell.SecretManagement')) { Import-Module -Name 'Microsoft.PowerShell.SecretManagement' -MinimumVersion '1.1.2' -ErrorAction Stop }
+        $sameStore = [System.Collections.Generic.List[string]]::new()
+        $otherKind = [System.Collections.Generic.List[string]]::new()
+        foreach ($vault in @(Get-SecretVault -ErrorAction Stop)) {
+            if ($null -eq $vault) { continue }
+            $name = [string]$vault.Name
+            $module = [string]$vault.ModuleName
+            if ($name -ieq $vaultName) { $overview.Registered = $true; $overview.ModuleName = $module; continue }
+            if ($module -ceq 'Microsoft.PowerShell.SecretStore') { $sameStore.Add($name) } else { $otherKind.Add($name) }
+        }
+        $overview.SameStore = $sameStore.ToArray()
+        $overview.OtherKind = $otherKind.ToArray()
+    } catch {
+        $overview.Problem = ('The vault could not be looked up: {0}' -f $_.Exception.Message)
+    }
+    return $overview
+}
+
+function Get-VaultEntry {
+    # Opens the vault and returns what it holds, as records with Name and Type. Reads only. The vault asks for its
+    # password when it is locked; a password it does not accept is asked again, three times in all.
+    # Sets $script:VaultOpenResult to Opened, WrongPassword or Failed, and $script:VaultOpenNote to the reason for Failed.
+    # Always call it as @(Get-VaultEntry ...).
+    param([Parameter(Mandatory = $true)][string]$VaultName)
+    $script:VaultOpenResult = 'Failed'
+    $script:VaultOpenNote = ''
+    try {
+        if (-not (Get-Module -Name 'Microsoft.PowerShell.SecretManagement')) { Import-Module -Name 'Microsoft.PowerShell.SecretManagement' -MinimumVersion '1.1.2' -ErrorAction Stop }
+    } catch {
+        $script:VaultOpenNote = [string]$_.Exception.Message
+        return
+    }
+    for ($vaultTry = 1; $vaultTry -le 3; $vaultTry++) {
+        try {
+            $found = @(Get-SecretInfo -Vault $VaultName -ErrorAction Stop)
+            $script:VaultOpenResult = 'Opened'
+            foreach ($one in $found) {
+                if ($null -ne $one) { [pscustomobject]@{ Name = [string]$one.Name; Type = [string]$one.Type } }
+            }
+            return
+        } catch {
+            $message = [string]$_.Exception.Message
+            if ($message -notmatch '(?i)valid password') { $script:VaultOpenNote = $message; return }
+            if ($vaultTry -ge 3) { $script:VaultOpenResult = 'WrongPassword'; return }
+            Write-Host ('  The vault password was not accepted (try {0} of 3). It is the password of the VAULT, not of a device. Try again.' -f $vaultTry) -ForegroundColor Yellow
+        }
+    }
+}
+
+function Invoke-VaultCheck {
+    # Vault menu, choice 1. Reads only: opens the vault and says, for each saved login the device list needs, whether
+    # the vault holds it. Shows names and types, never a user name or a password.
+    param([Parameter(Mandatory = $true)]$Overview, [AllowNull()][object[]]$Need = @())
+    Write-Host ''
+    if (-not $Overview.Registered) {
+        Write-Host ("  The vault '{0}' is not registered for this Windows account, so there is nothing to open. Choice 2 creates it." -f $Overview.VaultName) -ForegroundColor Yellow
+        return
+    }
+    Write-Host ("  Opening the vault '{0}'. It asks for the vault password if it is locked. Nothing is changed." -f $Overview.VaultName)
+    $entries = @(Get-VaultEntry -VaultName ([string]$Overview.VaultName))
+    if ($script:VaultOpenResult -ceq 'WrongPassword') {
+        Write-Host '  The vault did not open: the password was not accepted three times.' -ForegroundColor Red
+        Write-Host '  A lost vault password cannot be recovered. If it is lost, choose [V] again and then 2: that erases the vault and starts a new one.' -ForegroundColor Yellow
+        return
+    }
+    if ($script:VaultOpenResult -cne 'Opened') {
+        Write-Host ('  The vault could not be read: {0}' -f $script:VaultOpenNote) -ForegroundColor Red
+        return
+    }
+    Write-Host ('  The vault opened. Entries in it: {0}.' -f $entries.Count) -ForegroundColor Green
+    $missing = 0
+    $usedNames = [System.Collections.Generic.List[string]]::new()
+    foreach ($one in @($Need)) {
+        $usedNames.Add(([string]$one.SecretName).ToLowerInvariant())
+        $entry = @($entries | Where-Object { [string]$_.Name -ieq [string]$one.SecretName })
+        $users = '{0} device(s)' -f @($one.Devices).Count
+        if ($entry.Count -eq 0) {
+            $missing++
+            if ([string]$one.Kind -ceq 'login') {
+                $fix = 'store it with [L]'
+                if (([string]$one.AskDevice).Length -gt 0) { $fix = 'store it with [L] and {0}' -f $one.AskDevice }
+                Write-Host ('    {0}: MISSING, needed by {1}; {2}' -f $one.SecretName, $users, $fix) -ForegroundColor Yellow
+            } else {
+                Write-Host ('    {0}: MISSING, an enable secret needed by {1}; this menu does not store enable secrets' -f $one.SecretName, $users) -ForegroundColor Yellow
+            }
+        } elseif (([string]$one.Kind -ceq 'login') -and ([string]$entry[0].Type -cne 'PSCredential')) {
+            $missing++
+            Write-Host ('    {0}: in the vault as {1}, but the tool needs a user name and password there (PSCredential); needed by {2}' -f $one.SecretName, $entry[0].Type, $users) -ForegroundColor Yellow
+        } else {
+            Write-Host ('    {0}: in the vault ({1}), needed by {2}' -f $one.SecretName, $entry[0].Type, $users) -ForegroundColor Green
+        }
+    }
+    $unused = @($entries | Where-Object { -not $usedNames.Contains(([string]$_.Name).ToLowerInvariant()) } | ForEach-Object { [string]$_.Name })
+    if ($unused.Count -gt 0) { Write-Host ('  Also in the vault, not used by the device list: {0}' -f ($unused -join ', ')) }
+    if (@($Need).Count -eq 0) { Write-Host '  The device list names no saved login yet.' }
+    elseif ($missing -eq 0) { Write-Host '  Every saved login the device list needs is there.' -ForegroundColor Green }
+    else { Write-Host ('  {0} of {1} saved login(s) the device list needs cannot be used as they are.' -f $missing, @($Need).Count) -ForegroundColor Yellow }
+}
+
+function Invoke-VaultRefill {
+    # After the setup script has run from the vault menu: asks for every login the device list needs that the vault
+    # does not hold. Opens the vault once for that; it asks for the vault password, after an erase the NEW one.
+    # An enable secret is only named: this menu does not store those. Call it as a plain statement.
+    param([Parameter(Mandatory = $true)][string]$VaultName, [AllowNull()][object[]]$Need = @())
+    if (@($Need).Count -eq 0) { return }
+    Write-Host ''
+    Write-Host ("  Looking for the logins the device list needs. Opening the vault '{0}': it asks for the vault password (after an erase, the new one)." -f $VaultName)
+    $entries = @(Get-VaultEntry -VaultName $VaultName)
+    if ($script:VaultOpenResult -cne 'Opened') {
+        $why = 'the vault password was not accepted three times'
+        if ($script:VaultOpenResult -cne 'WrongPassword') { $why = $script:VaultOpenNote }
+        Write-Host ('  The vault could not be opened ({0}), so the logins were not asked for.' -f $why) -ForegroundColor Yellow
+        Write-Host '  Choose [V] and 1 to see which logins are missing, and [L] to store one.' -ForegroundColor Yellow
+        return
+    }
+    $missing = [System.Collections.Generic.List[object]]::new()
+    $wrongType = 0
+    foreach ($one in @($Need)) {
+        $wanted = [string]$one.SecretName
+        $entry = @($entries | Where-Object { [string]$_.Name -ieq $wanted })
+        if ($entry.Count -eq 0) { $missing.Add($one); continue }
+        if (([string]$one.Kind -ceq 'login') -and ([string]$entry[0].Type -cne 'PSCredential')) {
+            $wrongType++
+            Write-Host ("  '{0}' is in the vault as {1}, but the tool needs a user name and password there. This menu never replaces a stored entry: see ""For administrators"" in docs/user-guide.md." -f $one.SecretName, $entry[0].Type) -ForegroundColor Yellow
+        }
+    }
+    if ($missing.Count -eq 0) {
+        if ($wrongType -eq 0) { Write-Host '  The vault holds every login the device list needs.' -ForegroundColor Green }
+        return
+    }
+    Write-Host ('  Still missing in the vault: {0}. You are asked for each one now; Enter at a user name skips it.' -f (Format-VaultNeed -Need $missing)) -ForegroundColor Yellow
+    foreach ($one in $missing) {
+        if ([string]$one.Kind -cne 'login') {
+            Write-Host ("  '{0}' is an enable secret. This menu does not store enable secrets: enter it by hand, as before." -f $one.SecretName) -ForegroundColor Yellow
+            continue
+        }
+        if (([string]$one.AskDevice).Length -eq 0) {
+            Write-Host ("  '{0}' is used only by devices without an address. Store it with [L] once such a device has one." -f $one.SecretName) -ForegroundColor Yellow
+            continue
+        }
+        Invoke-StoreDeviceLogin -SecretName ([string]$one.SecretName) -DeviceName ([string]$one.AskDevice) -Address ([string]$one.AskAddress) -NewName $false
+        if ($script:InputEnded) { return }
+    }
+}
+
+function Invoke-VaultReset {
+    # Vault menu, choice 2: the vault password is forgotten or lost, or this Windows account has no vault yet.
+    # This function erases nothing itself and has no code that could. It starts Initialize-PSCatTools.ps1, the second
+    # part of the setup. That script lists the vault(s) of the account and asks u or d; for d it asks for DELETE to be
+    # typed, and only then erases the store, creates a new vault with a new password and stores one device login.
+    # Erasing is never passed as a parameter. Back here, the other logins the device list needs are asked for.
+    # Sets $script:VaultResetResult to NotStarted, Stopped, Done or Failed.
+    # Call it as a plain statement: the script it starts writes straight to the console.
+    param([Parameter(Mandatory = $true)]$Overview, [AllowNull()][object[]]$Views = @())
+    $script:VaultResetResult = 'NotStarted'
+    $vaultName = [string]$Overview.VaultName
+    Write-Host ''
+    if ($Overview.Registered) { Write-Host '  ERASE THE VAULT AND START NEW' -ForegroundColor Cyan }
+    else { Write-Host '  CREATE THE VAULT' -ForegroundColor Cyan }
+    if ($Overview.Registered -and ([string]$Overview.ModuleName -cne 'Microsoft.PowerShell.SecretStore')) {
+        Write-Host ("  '{0}' is a vault of another kind (module {1}). This menu resets a SecretStore vault only; use that module's own tools." -f $vaultName, $Overview.ModuleName) -ForegroundColor Yellow
+        return
+    }
+    $toolFolder = [System.IO.Path]::GetDirectoryName($script:ToolPath)
+    $initializePath = [System.IO.Path]::Combine($toolFolder, 'Initialize-PSCatTools.ps1')
+    if (-not [System.IO.File]::Exists($initializePath)) {
+        Write-Host '  Initialize-PSCatTools.ps1 is not in the folder of this script, so this cannot be done from here. Unpack the whole PSCatTools zip into one folder.' -ForegroundColor Yellow
+        return
+    }
+    $trim = [char[]]@('\', '/')
+    $configIsHere = [string]::Equals([System.IO.Path]::GetFullPath($script:ConfigDir).TrimEnd($trim), [System.IO.Path]::GetFullPath($toolFolder).TrimEnd($trim), [System.StringComparison]::OrdinalIgnoreCase)
+    if (-not $configIsHere) {
+        Write-Host '  The settings files of this menu are not in the folder of the scripts (-ConfigPath). The setup script works only on settings files next to it.' -ForegroundColor Yellow
+        Write-Host '  Start the menu from the folder that holds settings.json, without -ConfigPath, and choose [V] again.' -ForegroundColor Yellow
+        return
+    }
+    $missingModules = @(Get-MissingSetupModule)
+    if ($missingModules.Count -gt 0) {
+        Write-Host ('  The PowerShell modules the tool needs are not all installed: {0}. Run .\Setup-PSCatTools.ps1 first.' -f ($missingModules -join ', ')) -ForegroundColor Yellow
+        return
+    }
+    if ($vaultName -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_\-]{0,63}\z') {
+        Write-Host ("  The vault name in settings.json ('{0}') is not one the setup script takes (letters, digits, underscore and hyphen). Nothing was started." -f $vaultName) -ForegroundColor Yellow
+        return
+    }
+    $need = @(Get-VaultNeed -Views $Views)
+    $device = Select-VaultSetupDevice -Views $Views
+    $firstLogin = ''
+    if ($null -ne $device) { $firstLogin = [string](Get-Prop -Object $device -Name 'CredentialSecretName') }
+    $later = @($need | Where-Object { [string]$_.SecretName -ine $firstLogin })
+    if ($Overview.Registered) {
+        Write-Host '  A vault whose password is lost cannot be opened or repaired. The only way on is to erase it and to enter the logins again.'
+        Write-Host '  What happens when you go on:'
+        Write-Host '    1. The second part of the setup starts (Initialize-PSCatTools.ps1). It lists the vault of this Windows account and asks: u or d.'
+        Write-Host '       Answer d, then type DELETE. Until then nothing is erased; Enter at either question stops it with nothing changed.'
+        Write-Host '    2. It erases EVERY login and secret this Windows account keeps in that store, also those of other scripts' -ForegroundColor Red
+        Write-Host '       and of other copies of this tool. This cannot be undone.' -ForegroundColor Red
+        Write-Host '    3. You choose a new vault password. Record it in a password manager.'
+        $next = 4
+    } else {
+        Write-Host ("  This Windows account has no vault named '{0}', so no device login can be read." -f $vaultName)
+        Write-Host '  What happens when you go on:'
+        Write-Host '    1. The second part of the setup starts (Initialize-PSCatTools.ps1) and registers that name for this account.'
+        if (@($Overview.SameStore).Count -gt 0) {
+            Write-Host ('       The account has a vault under another name ({0}), so the setup asks: u or d.' -f (@($Overview.SameStore) -join ', '))
+            Write-Host '       u uses that store and its password; the logins in it are kept.'
+            Write-Host '       d, and then DELETE, erases EVERY login and secret this Windows account keeps in that store, also those of' -ForegroundColor Red
+            Write-Host '       other scripts and of other copies of this tool, and removes those vault names. This cannot be undone.' -ForegroundColor Red
+            Write-Host '    2. With u you enter the vault password that store has; with d you choose a new one. Record it in a password manager.'
+        } else {
+            Write-Host '    2. You choose the vault password, or enter the one the store of this account already has. Record it in a password manager.'
+        }
+        $next = 3
+    }
+    if ($null -ne $device) { Write-Host ("    {0}. It asks for the login '{1}' (used by {2}), unless the vault already holds it." -f $next, $firstLogin, (Get-Prop -Object $device -Name 'Name')) }
+    else { Write-Host ('    {0}. It asks which device is meant (or for a first device) and for its login.' -f $next) }
+    if ($later.Count -gt 0) { Write-Host ('    {0}. Back in this menu you are asked for the other login(s) the list needs: {1}.' -f ($next + 1), (Format-VaultNeed -Need $later)) }
+    else { Write-Host ('    {0}. Back in this menu the vault is checked for the logins the list needs.' -f ($next + 1)) }
+    if ($Overview.Registered) {
+        Write-Host ('  Lost with the vault: {0}, and whatever else the store holds.' -f (Format-VaultNeed -Need $need)) -ForegroundColor Red
+        if (@($Overview.SameStore).Count -gt 0) { Write-Host ('  The other vault names of that store are removed as well: {0}.' -f (@($Overview.SameStore) -join ', ')) -ForegroundColor Red }
+    }
+    if ($Overview.Registered -or (@($Overview.SameStore).Count -gt 0)) {
+        Write-Host '  After an erase, a vault password saved for a nightly task stops working and has to be saved again (Save-PSCatToolsVaultPassword.ps1 -Force).' -ForegroundColor Yellow
+    }
+    Write-Host '  Not touched: the backups and reports, and the trusted SSH host keys. No device is contacted.'
+    Write-Host '  settings.json and inventory.json are changed only where a value is missing or still a <PLACEHOLDER> (an entry with such an address is switched off);'
+    Write-Host '  on an empty list the first device you name is added. A copy of each file is saved first.'
+    if ($script:PlanOnly) { Write-Host '  -WhatIf: the setup script will only show what it would do.' -ForegroundColor Yellow }
+    $go = $false
+    try { $go = Read-YesNo -Prompt '  Start the setup script now' -Default $false } catch { $go = $false }
+    if (-not $go) {
+        Write-Host '  Nothing was started and nothing was erased.'
+        return
+    }
+    $arguments = @('-NoProfile', '-File', $initializePath, '-ConfigPath', $script:ConfigDir, '-VaultName', $vaultName)
+    if ($null -ne $device) { $arguments += @('-DeviceName', [string](Get-Prop -Object $device -Name 'Name')) }
+    if ($script:PlanOnly) { $arguments += '-WhatIf' }
+    $code = -2
+    try {
+        & $script:PwshPath @arguments
+        $code = $LASTEXITCODE
+    } catch {
+        Write-Host ('  The setup script could not be started: {0}' -f $_.Exception.Message) -ForegroundColor Red
+    }
+    Write-Host ''
+    if ($code -eq 0) {
+        $script:VaultResetResult = 'Done'
+        Write-Host '  Back in the menu. The setup script reported no failure.' -ForegroundColor Green
+    } elseif ($code -eq 2) {
+        $script:VaultResetResult = 'Stopped'
+        Write-Host '  Back in the menu. The setup script stopped at a question and changed nothing: nothing was erased.' -ForegroundColor Yellow
+        return
+    } elseif ($code -eq -2) {
+        Write-Host '  Back in the menu. The setup script was not run.' -ForegroundColor Yellow
+        return
+    } else {
+        $script:VaultResetResult = 'Failed'
+        Write-Host ('  Back in the menu. The setup script did not finish (exit code {0}); what it printed above and its log file say what was done.' -f $code) -ForegroundColor Yellow
+        Write-Host '  Choose [V] and 1 to see what the vault holds now.' -ForegroundColor Yellow
+        return
+    }
+    if ($script:PlanOnly) { return }
+    Invoke-VaultRefill -VaultName $vaultName -Need $need
+    if ($Overview.Registered -or (@($Overview.SameStore).Count -gt 0)) {
+        Write-Host ''
+        Write-Host '  If a nightly task runs this copy and the vault was erased, save the new vault password for it:' -ForegroundColor Yellow
+        Write-Host '    pwsh -NoProfile -File .\Save-PSCatToolsVaultPassword.ps1 -Force   (see section 9.7 of docs/user-guide.md)' -ForegroundColor Yellow
+    }
+}
+
+function Invoke-VaultMenu {
+    # Menu option V. Shows which vault this copy uses and which saved logins the device list needs; nothing is opened
+    # for that. Then offers: 1 = check that the vault opens and holds those logins (reads only), 2 = erase the vault
+    # and start new, for a vault password that is forgotten or lost (or create the vault when the account has none).
+    # Call it as a plain statement.
+    param([Parameter(Mandatory = $true)]$State)
+    Write-Host ''
+    Write-Host 'VAULT (the password-protected store on this PC that keeps the device logins)' -ForegroundColor Cyan
+    $overview = Get-VaultOverview
+    if (([string]$overview.Problem).Length -gt 0) {
+        Write-Host ('  {0}' -f $overview.Problem) -ForegroundColor Yellow
+        return
+    }
+    $views = @($State.Views)
+    $need = @(Get-VaultNeed -Views $views)
+    Write-Host ('  It belongs to the Windows account {0} on this PC, not to this copy of the tool.' -f [System.Environment]::UserName)
+    if ($overview.Registered) { Write-Host ("  Vault this copy uses: '{0}' (settings.json), registered for this account, module {1}" -f $overview.VaultName, $overview.ModuleName) }
+    else { Write-Host ("  Vault this copy uses: '{0}' (settings.json), NOT registered for this account: no device login can be read" -f $overview.VaultName) -ForegroundColor Yellow }
+    if (@($overview.SameStore).Count -gt 0) { Write-Host ('  Other names for the same store and password: {0}' -f (@($overview.SameStore) -join ', ')) }
+    if (@($overview.OtherKind).Count -gt 0) { Write-Host ('  Vaults of another kind, never touched here: {0}' -f @($overview.OtherKind).Count) }
+    Write-Host '  Saved logins the device list needs:'
+    if ($need.Count -eq 0) { Write-Host '    (none: no device on the list names a saved login yet)' }
+    foreach ($one in $need) {
+        $kind = ''
+        if ([string]$one.Kind -cne 'login') { $kind = ' (enable secret)' }
+        Write-Host ('    {0}{1}: {2}' -f $one.SecretName, $kind, (@($one.Devices) -join ', '))
+    }
+    Write-Host ''
+    Write-Host '    1) Check that the vault opens and holds these logins (asks for the vault password; shows names only)'
+    if ($overview.Registered) { Write-Host '    2) The vault password is forgotten or lost: erase the vault and start new' }
+    else { Write-Host '    2) Create the vault for this account' }
+    $answer = Read-Text -Prompt '  Number (Enter = back)'
+    if ($script:InputEnded -or ($answer.Length -eq 0)) { return }
+    if ($answer -ceq '1') { Invoke-VaultCheck -Overview $overview -Need $need }
+    elseif ($answer -ceq '2') { Invoke-VaultReset -Overview $overview -Views $views }
+    else { Write-Host ("  '{0}' is neither 1 nor 2. Nothing was done." -f $answer) -ForegroundColor Yellow }
+}
+
 #endregion Menu actions
 
 #region Main
@@ -2763,8 +3216,16 @@ if ($script:FirstRunDone -and $script:PoshSshReady) {
     }
 }
 
+# The window is cleared only for a person at a console: never with -KeepScreen, and never when input or output is redirected.
+try {
+    $script:ScreenClearable = Test-ScreenClearable -KeepScreen ([bool]$KeepScreen) -InputRedirected ([Console]::IsInputRedirected) -OutputRedirected ([Console]::IsOutputRedirected)
+} catch {
+    $script:ScreenClearable = $false
+}
+
 $exitCode = 0
 $done = $false
+$actionDone = $false   # becomes $true when the first action of this session has ended
 while (-not $done) {
     $state = $null
     try {
@@ -2818,6 +3279,8 @@ while (-not $done) {
             Invoke-OneOffCommand -State $state
         } elseif ($choice -eq 'W') {
             Invoke-PlatformMenu
+        } elseif ($choice -eq 'V') {
+            Invoke-VaultMenu -State $state
         } elseif ($choice.Length -gt 0) {
             Write-Host '  Unknown choice.' -ForegroundColor Yellow
         }
@@ -2825,6 +3288,12 @@ while (-not $done) {
         Write-Host ('ERROR: {0}' -f $_.Exception.Message) -ForegroundColor Red
         Write-Host '  The action was stopped. inventory.json is read again from disk before the next action.'
     }
+    if ($script:InputEnded) { $done = $true; continue }
+    # Back to the menu: after an action, wait for Enter and clear the window; after an empty choice, just clear it,
+    # but not before the first action has run (the lines printed at start stay until then).
+    $returnMode = Get-MenuReturnMode -Choice $choice -ActionDone $actionDone
+    if ($returnMode -cne 'None') { Complete-MenuAction -Clearable $script:ScreenClearable -Wait ($returnMode -ceq 'Wait') }
+    if ($choice.Length -gt 0) { $actionDone = $true }
     if ($script:InputEnded) { $done = $true }
 }
 exit $exitCode
